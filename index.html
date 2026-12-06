@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Magma Heliostat</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="game-shell">
+    <!-- Top HUD Bar -->
+    <header class="hud-bar" aria-label="Game status and controls">
+      <div class="brand">
+        <span class="brand-emblem" aria-hidden="true"></span>
+        <div class="brand-text">
+          <h1 class="game-title">Magma Heliostat</h1>
+          <p class="game-subtitle">Solar-Volcanic Mirror Sanctum</p>
+        </div>
+      </div>
+
+      <div class="hud-stats">
+        <div class="stat-pill">
+          <span class="stat-label">Chamber</span>
+          <span class="stat-value" id="hud-chamber">01</span>
+        </div>
+        <div class="stat-pill">
+          <span class="stat-label">Core Charge</span>
+          <span class="stat-value" id="hud-charge">0%</span>
+        </div>
+        <div class="stat-pill">
+          <span class="stat-label">Mirrors</span>
+          <span class="stat-value" id="hud-mirrors">1 / 1</span>
+        </div>
+      </div>
+
+      <div class="hud-actions">
+        <button type="button" class="btn btn-primary" id="btn-toggle">Pause</button>
+        <button type="button" class="btn btn-secondary" id="btn-reset">Reset</button>
+      </div>
+    </header>
+
+    <!-- Main Single-Screen Canvas Stage -->
+    <main class="stage-area">
+      <div class="canvas-frame">
+        <canvas
+          id="game-canvas"
+          width="1280"
+          height="720"
+          tabindex="0"
+          aria-label="Magma Heliostat game canvas"
+        ></canvas>
+
+        <!-- Level Completion Screen Overlay -->
+        <div
+          class="completion-overlay"
+          id="level-complete-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="completion-title"
+          hidden
+        >
+          <div class="completion-card">
+            <div class="completion-crest" aria-hidden="true"></div>
+            <p class="completion-eyebrow" id="completion-eyebrow">Chamber 01 Cleared</p>
+            <h2 class="completion-title" id="completion-title">Level 1 Completed</h2>
+            <p class="completion-message" id="completion-message">
+              Masterful alignment! You guided the solar beam onto the moving collector
+              and energized the first volcanic core.
+            </p>
+
+            <div class="completion-score-box">
+              <span class="completion-score-label">Final Illumination Score</span>
+              <span class="completion-score-value" id="completion-score">100%</span>
+            </div>
+
+            <div class="completion-actions">
+              <button type="button" class="btn btn-primary btn-lg" id="btn-next-level">
+                Continue to Level 2
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Lose Screen Overlay (Active Basalt Vent Hazard) -->
+        <div
+          class="completion-overlay"
+          id="lose-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="lose-title"
+          hidden
+        >
+          <div class="completion-card completion-card-danger">
+            <div class="completion-crest completion-crest-danger" aria-hidden="true"></div>
+            <p class="completion-eyebrow completion-eyebrow-danger">Chamber 02 Hazard</p>
+            <h2 class="completion-title" id="lose-title">Scorched by Basalt Vent</h2>
+            <p class="completion-message" id="lose-message">
+              You touched an erupting basalt vent! Wait for vents to cool into their
+              inactive state before crossing.
+            </p>
+
+            <div class="completion-score-box">
+              <span class="completion-score-label">Core Charge Reached</span>
+              <span class="completion-score-value" id="lose-score">0%</span>
+            </div>
+
+            <div class="completion-actions">
+              <button type="button" class="btn btn-primary btn-lg" id="btn-restart-level">
+                Restart Level 2
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- Bottom Status & Controls Bar -->
+    <footer class="status-bar">
+      <span class="status-indicator" id="status-text">Active — Use Arrow keys to approach the Heliostat Mount</span>
+      <span class="controls-hint">Arrows: Move &bull; E: Interact &bull; A / D: Rotate Mirror &bull; Space: Pause &bull; R: Reset</span>
+    </footer>
+  </div>
+
+  <script src="game.js"></script>
+</body>
+</html>
