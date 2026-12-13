@@ -182,7 +182,20 @@ const ui = {
 // 3. GAME STATE
 // ============================================================================
 
+const INPUT_BINDINGS = {
+  moveUp: ["ArrowUp"],
+  moveDown: ["ArrowDown"],
+  moveLeft: ["ArrowLeft"],
+  moveRight: ["ArrowRight"],
+  rotateLeft: ["KeyA"],
+  rotateRight: ["KeyD"],
+  interact: ["KeyE"],
+  pause: ["Space"],
+  reset: ["KeyR"],
+};
+
 const state = {
+  mode: "playing", // "playing" | "paused" | "completed" | "lost"
   level: 1,
   isRunning: true,
   elapsedTime: 0,
@@ -2255,6 +2268,7 @@ function completeCurrentLevel() {
   // Guard ensures the completion screen never triggers repeatedly
   if (state.levelCompleted || state.hasLost) return;
 
+  state.mode = "completed";
   state.levelCompleted = true;
   state.isCharged = true;
   state.illumination = 100;
@@ -2312,6 +2326,7 @@ function triggerLose(reason) {
   if (state.hasLost || state.levelCompleted) return;
 
   stopFinalVictoryMusic();
+  state.mode = "lost";
   state.hasLost = true;
   state.loseReason = reason === "shadow" ? "shadow" : "vent";
   state.isRunning = false;
@@ -2399,6 +2414,7 @@ function toggleRunState() {
   // Keep gameplay paused after level completion or loss
   if (state.levelCompleted || state.hasLost) return;
   state.isRunning = !state.isRunning;
+  state.mode = state.isRunning ? "playing" : "paused";
   syncUI();
 }
 
@@ -2418,10 +2434,38 @@ function toggleMirrorInteraction() {
   syncUI();
 }
 
+function resetPlayerState() {
+  state.player.x = CONFIG.PLAYER.startX;
+  state.player.y = CONFIG.PLAYER.startY;
+  state.player.vx = 0;
+  state.player.vy = 0;
+  state.player.facingX = 0;
+  state.player.facingY = -1;
+  state.player.strideTime = 0;
+  state.player.trailTimer = 0;
+  state.player.trails = [];
+}
+
+function resetShadowState(enabled) {
+  state.shadow.enabled = Boolean(enabled);
+  state.shadow.isActive = false;
+  state.shadow.x = CONFIG.PLAYER.startX;
+  state.shadow.y = CONFIG.PLAYER.startY;
+  state.shadow.facingX = 0;
+  state.shadow.facingY = -1;
+  state.shadow.strideTime = 0;
+  state.shadow.trailTimer = 0;
+  state.shadow.trail = [];
+  state.shadow.history = state.shadow.enabled
+    ? [{ time: 0, x: CONFIG.PLAYER.startX, y: CONFIG.PLAYER.startY, facingX: 0, facingY: -1 }]
+    : [];
+}
+
 function startLevel(levelNumber) {
   stopFinalVictoryMusic();
 
   state.level = LEVELS[levelNumber] ? levelNumber : 1;
+  state.mode = "playing";
   state.isRunning = true;
   state.elapsedTime = 0;
   state.mirror.angle = CONFIG.MIRROR.startAngle;
@@ -2439,28 +2483,8 @@ function startLevel(levelNumber) {
   state.vents = createLevelVents(state.level);
   state.embers = createEmbers(CONFIG.EMBER_COUNT);
 
-  state.player.x = CONFIG.PLAYER.startX;
-  state.player.y = CONFIG.PLAYER.startY;
-  state.player.vx = 0;
-  state.player.vy = 0;
-  state.player.facingX = 0;
-  state.player.facingY = -1;
-  state.player.strideTime = 0;
-  state.player.trailTimer = 0;
-  state.player.trails = [];
-
-  state.shadow.enabled = Boolean((LEVELS[state.level] || LEVELS[1]).shadowEnabled);
-  state.shadow.isActive = false;
-  state.shadow.x = CONFIG.PLAYER.startX;
-  state.shadow.y = CONFIG.PLAYER.startY;
-  state.shadow.facingX = 0;
-  state.shadow.facingY = -1;
-  state.shadow.strideTime = 0;
-  state.shadow.trailTimer = 0;
-  state.shadow.trail = [];
-  state.shadow.history = state.shadow.enabled
-    ? [{ time: 0, x: CONFIG.PLAYER.startX, y: CONFIG.PLAYER.startY, facingX: 0, facingY: -1 }]
-    : [];
+  resetPlayerState();
+  resetShadowState((LEVELS[state.level] || LEVELS[1]).shadowEnabled);
 
   clearAllInputs();
   ui.completionOverlay.hidden = true;
@@ -2477,31 +2501,38 @@ function resetGame() {
   startLevel(state.level);
 }
 
-function isKey(event, code, lowerChar) {
-  return event.code === code || (event.key && event.key.toLowerCase() === lowerChar);
+function isActionKey(event, action) {
+  const codes = INPUT_BINDINGS[action];
+  if (!codes) return false;
+  if (codes.includes(event.code)) return true;
+  if (event.key && event.key.length === 1) {
+    const keyUpper = `Key${event.key.toUpperCase()}`;
+    return codes.includes(keyUpper);
+  }
+  return false;
 }
 
 function handleKeyChange(event, isPressed) {
   if (state.levelCompleted || state.hasLost) return;
 
   // A / D control heliostat mirror rotation (active only while interacting near mount)
-  if (isKey(event, "KeyA", "a")) {
+  if (isActionKey(event, "rotateLeft")) {
     state.keys.left = isPressed;
-  } else if (isKey(event, "KeyD", "d")) {
+  } else if (isActionKey(event, "rotateRight")) {
     state.keys.right = isPressed;
   }
 
   // Arrow keys control 2D player movement
-  if (event.code === "ArrowUp") {
+  if (isActionKey(event, "moveUp")) {
     event.preventDefault();
     state.playerKeys.up = isPressed;
-  } else if (event.code === "ArrowDown") {
+  } else if (isActionKey(event, "moveDown")) {
     event.preventDefault();
     state.playerKeys.down = isPressed;
-  } else if (event.code === "ArrowLeft") {
+  } else if (isActionKey(event, "moveLeft")) {
     event.preventDefault();
     state.playerKeys.left = isPressed;
-  } else if (event.code === "ArrowRight") {
+  } else if (isActionKey(event, "moveRight")) {
     event.preventDefault();
     state.playerKeys.right = isPressed;
   }
@@ -2544,16 +2575,20 @@ function bindEvents() {
     unlockVictoryAudio();
     handleKeyChange(event, true);
 
-    if (isKey(event, "KeyE", "e")) {
+    if (isActionKey(event, "interact")) {
       event.preventDefault();
       if (!event.repeat) {
         toggleMirrorInteraction();
       }
-    } else if (event.code === "Space") {
+    } else if (isActionKey(event, "pause")) {
       event.preventDefault();
-      toggleRunState();
-    } else if (isKey(event, "KeyR", "r")) {
-      resetGame();
+      if (!event.repeat) {
+        toggleRunState();
+      }
+    } else if (isActionKey(event, "reset")) {
+      if (!event.repeat) {
+        resetGame();
+      }
     }
   });
 
