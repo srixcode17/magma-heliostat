@@ -429,6 +429,7 @@ function getCanvasExitDistance(ox, oy, dx, dy) {
  * Updates the reflected sunlight ray and checks if it strikes the collector.
  */
 function updateBeamAndHit() {
+  const wasIlluminated = state.collector.isIlluminated;
   const dir = getReflectedDirection(state.mirror.angle);
   if (dir.y < -0.0001) {
     const tRail = (CONFIG.COLLECTOR.y - state.mirror.y) / dir.y;
@@ -456,6 +457,9 @@ function updateBeamAndHit() {
     state.collector.hitPoint = { x: hitX, y: hitY };
     state.beam.endX = hitX;
     state.beam.endY = hitY;
+    if (!wasIlluminated && state.isRunning) {
+      spawnSparkBurst(hitX, hitY, "#ffd166", 10, 130);
+    }
   } else {
     state.collector.isIlluminated = false;
     state.collector.hitPoint = null;
@@ -1466,6 +1470,19 @@ function drawBeamSegment(x1, y1, x2, y2, isLit) {
   ctx.lineTo(x2, y2);
   ctx.stroke();
 
+  // Flowing photonic energy pulses along the beam
+  const pulseCount = isLit ? 4 : 2;
+  const speed = isLit ? 1.55 : 0.75;
+  for (let i = 0; i < pulseCount; i++) {
+    const t = (state.elapsedTime * speed + i / pulseCount) % 1;
+    const px = x1 + (x2 - x1) * t;
+    const py = y1 + (y2 - y1) * t;
+    ctx.fillStyle = isLit ? "rgba(255, 250, 224, 0.9)" : "rgba(255, 224, 130, 0.65)";
+    ctx.beginPath();
+    ctx.arc(px, py, isLit ? 4.2 : 2.8, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
   ctx.restore();
 }
 
@@ -1520,6 +1537,21 @@ function drawSunSource() {
   ctx.beginPath();
   ctx.arc(x, y, 64, 0, Math.PI * 2);
   ctx.fill();
+
+  // Rotating ancient solar aperture ring & rays
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(state.elapsedTime * 0.45);
+  ctx.strokeStyle = "rgba(255, 209, 102, 0.42)";
+  ctx.lineWidth = 1.6;
+  for (let i = 0; i < 8; i++) {
+    const a = (i * Math.PI) / 4;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * 20, Math.sin(a) * 20);
+    ctx.lineTo(Math.cos(a) * (30 + pulse * 5), Math.sin(a) * (30 + pulse * 5));
+    ctx.stroke();
+  }
+  ctx.restore();
 
   ctx.fillStyle = CONFIG.COLORS.sunCore;
   ctx.beginPath();
