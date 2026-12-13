@@ -370,11 +370,21 @@ function createLevelVents(levelNumber) {
  * Keeps the canvas sharp on high-DPI laptop screens while preserving the
  * logical 1280x720 coordinate system for all drawing and gameplay math.
  */
+const bgCache = {
+  canvas: null,
+  level: null,
+};
+
+function invalidateStaticBgCache() {
+  bgCache.level = null;
+}
+
 function resizeCanvas() {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   canvas.width = CONFIG.WIDTH * dpr;
   canvas.height = CONFIG.HEIGHT * dpr;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  invalidateStaticBgCache();
 }
 
 // ============================================================================
@@ -914,6 +924,26 @@ function updateEffects(dt) {
   }
 }
 
+function ensureStaticBgCache() {
+  if (!hasDocument) return null;
+  if (bgCache.canvas && bgCache.level === state.level) {
+    return bgCache.canvas;
+  }
+
+  if (!bgCache.canvas) {
+    bgCache.canvas = document.createElement("canvas");
+    bgCache.canvas.width = CONFIG.WIDTH;
+    bgCache.canvas.height = CONFIG.HEIGHT;
+  }
+  const cacheCtx = bgCache.canvas.getContext("2d");
+  if (!cacheCtx) return null;
+
+  drawBackground(cacheCtx);
+  drawChamberGrid(cacheCtx);
+  bgCache.level = state.level;
+  return bgCache.canvas;
+}
+
 function render() {
   const fx = state.effects;
   const shake = fx.shakeTrauma * fx.shakeTrauma;
@@ -925,8 +955,13 @@ function render() {
     ctx.translate(offsetX, offsetY);
   }
 
-  drawBackground();
-  drawChamberGrid();
+  const cachedBg = ensureStaticBgCache();
+  if (cachedBg) {
+    ctx.drawImage(cachedBg, 0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
+  } else {
+    drawBackground(ctx);
+    drawChamberGrid(ctx);
+  }
   drawVolcanicSilhouette();
   drawBasaltVents();
   drawCollectorTrack();
@@ -958,34 +993,34 @@ function render() {
   }
 }
 
-function drawBackground() {
+function drawBackground(targetCtx = ctx) {
   // Deep midnight-navy to dark-slate cyber-facility sky gradient
-  const skyGrad = ctx.createLinearGradient(0, 0, 0, CONFIG.HEIGHT);
+  const skyGrad = targetCtx.createLinearGradient(0, 0, 0, CONFIG.HEIGHT);
   skyGrad.addColorStop(0, "#050814");
   skyGrad.addColorStop(0.48, "#0a1124");
   skyGrad.addColorStop(0.82, "#11162a");
   skyGrad.addColorStop(1, "#1c1220");
-  ctx.fillStyle = skyGrad;
-  ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
+  targetCtx.fillStyle = skyGrad;
+  targetCtx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
 
   // Cool neon cyan ambient wash around upper-left solar intake & upper facility ceiling
-  const cyanAmbient = ctx.createRadialGradient(200, 90, 20, 240, 120, 520);
+  const cyanAmbient = targetCtx.createRadialGradient(200, 90, 20, 240, 120, 520);
   cyanAmbient.addColorStop(0, "rgba(0, 240, 255, 0.10)");
   cyanAmbient.addColorStop(0.55, "rgba(14, 165, 233, 0.04)");
   cyanAmbient.addColorStop(1, "rgba(0, 240, 255, 0)");
-  ctx.fillStyle = cyanAmbient;
-  ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
+  targetCtx.fillStyle = cyanAmbient;
+  targetCtx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
 
   // Subtle electric-purple atmospheric depth wash in upper-right sector
-  const purpleAmbient = ctx.createRadialGradient(1060, 150, 20, 1020, 180, 480);
+  const purpleAmbient = targetCtx.createRadialGradient(1060, 150, 20, 1020, 180, 480);
   purpleAmbient.addColorStop(0, "rgba(192, 38, 211, 0.11)");
   purpleAmbient.addColorStop(0.6, "rgba(126, 34, 206, 0.04)");
   purpleAmbient.addColorStop(1, "rgba(126, 34, 206, 0)");
-  ctx.fillStyle = purpleAmbient;
-  ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
+  targetCtx.fillStyle = purpleAmbient;
+  targetCtx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
 
   // Warm lava-orange caldera underglow rising from the lower volcanic trench
-  const magmaGlow = ctx.createRadialGradient(
+  const magmaGlow = targetCtx.createRadialGradient(
     CONFIG.WIDTH * 0.5,
     CONFIG.HEIGHT * 1.02,
     50,
@@ -996,11 +1031,11 @@ function drawBackground() {
   magmaGlow.addColorStop(0, "rgba(255, 87, 34, 0.30)");
   magmaGlow.addColorStop(0.45, "rgba(255, 152, 0, 0.11)");
   magmaGlow.addColorStop(1, "rgba(255, 87, 34, 0)");
-  ctx.fillStyle = magmaGlow;
-  ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
+  targetCtx.fillStyle = magmaGlow;
+  targetCtx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
 
   // Subtle radial edge vignette for depth & focus
-  const vignette = ctx.createRadialGradient(
+  const vignette = targetCtx.createRadialGradient(
     CONFIG.WIDTH * 0.5,
     CONFIG.HEIGHT * 0.5,
     CONFIG.WIDTH * 0.28,
@@ -1010,60 +1045,60 @@ function drawBackground() {
   );
   vignette.addColorStop(0, "rgba(0, 0, 0, 0)");
   vignette.addColorStop(1, "rgba(3, 5, 12, 0.52)");
-  ctx.fillStyle = vignette;
-  ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
+  targetCtx.fillStyle = vignette;
+  targetCtx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
 }
 
-function drawChamberGrid() {
+function drawChamberGrid(targetCtx = ctx) {
   const spacing = 64;
-  ctx.save();
+  targetCtx.save();
 
   // Minor 64px cyan holographic grid lines
-  ctx.strokeStyle = "rgba(0, 240, 255, 0.045)";
-  ctx.lineWidth = 1;
+  targetCtx.strokeStyle = "rgba(0, 240, 255, 0.045)";
+  targetCtx.lineWidth = 1;
   for (let x = spacing; x < CONFIG.WIDTH; x += spacing) {
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, CONFIG.HEIGHT);
-    ctx.stroke();
+    targetCtx.beginPath();
+    targetCtx.moveTo(x, 0);
+    targetCtx.lineTo(x, CONFIG.HEIGHT);
+    targetCtx.stroke();
   }
   for (let y = spacing; y < CONFIG.HEIGHT; y += spacing) {
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(CONFIG.WIDTH, y);
-    ctx.stroke();
+    targetCtx.beginPath();
+    targetCtx.moveTo(0, y);
+    targetCtx.lineTo(CONFIG.WIDTH, y);
+    targetCtx.stroke();
   }
 
   // Major 128px calibration grid lines & "+" intersection crosshairs
-  ctx.strokeStyle = "rgba(0, 240, 255, 0.085)";
+  targetCtx.strokeStyle = "rgba(0, 240, 255, 0.085)";
   for (let x = spacing * 2; x < CONFIG.WIDTH; x += spacing * 2) {
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, CONFIG.HEIGHT);
-    ctx.stroke();
+    targetCtx.beginPath();
+    targetCtx.moveTo(x, 0);
+    targetCtx.lineTo(x, CONFIG.HEIGHT);
+    targetCtx.stroke();
   }
   for (let y = spacing * 2; y < CONFIG.HEIGHT; y += spacing * 2) {
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(CONFIG.WIDTH, y);
-    ctx.stroke();
+    targetCtx.beginPath();
+    targetCtx.moveTo(0, y);
+    targetCtx.lineTo(CONFIG.WIDTH, y);
+    targetCtx.stroke();
   }
 
-  ctx.strokeStyle = "rgba(0, 240, 255, 0.22)";
+  targetCtx.strokeStyle = "rgba(0, 240, 255, 0.22)";
   for (let x = spacing * 2; x < CONFIG.WIDTH; x += spacing * 2) {
     for (let y = spacing * 2; y < CONFIG.HEIGHT; y += spacing * 2) {
-      ctx.beginPath();
-      ctx.moveTo(x - 4, y);
-      ctx.lineTo(x + 4, y);
-      ctx.moveTo(x, y - 4);
-      ctx.lineTo(x, y + 4);
-      ctx.stroke();
+      targetCtx.beginPath();
+      targetCtx.moveTo(x - 4, y);
+      targetCtx.lineTo(x + 4, y);
+      targetCtx.moveTo(x, y - 4);
+      targetCtx.lineTo(x, y + 4);
+      targetCtx.stroke();
     }
   }
 
   // Perimeter calibration frame ticks & corner L-brackets
-  ctx.strokeStyle = "rgba(0, 240, 255, 0.18)";
-  ctx.lineWidth = 1.5;
+  targetCtx.strokeStyle = "rgba(0, 240, 255, 0.18)";
+  targetCtx.lineWidth = 1.5;
   const inset = 18;
   const bracket = 22;
   const corners = [
@@ -1073,20 +1108,20 @@ function drawChamberGrid() {
     [CONFIG.WIDTH - inset, CONFIG.HEIGHT - inset, -1, -1],
   ];
   for (const [cx, cy, sx, sy] of corners) {
-    ctx.beginPath();
-    ctx.moveTo(cx + sx * bracket, cy);
-    ctx.lineTo(cx, cy);
-    ctx.lineTo(cx, cy + sy * bracket);
-    ctx.stroke();
+    targetCtx.beginPath();
+    targetCtx.moveTo(cx + sx * bracket, cy);
+    targetCtx.lineTo(cx, cy);
+    targetCtx.lineTo(cx, cy + sy * bracket);
+    targetCtx.stroke();
   }
 
   // Subtle sector telemetry label in lower-left calibration corner
-  ctx.fillStyle = "rgba(0, 240, 255, 0.28)";
-  ctx.font = '600 10px "Segoe UI", system-ui, sans-serif';
-  ctx.textAlign = "left";
-  ctx.fillText(`FACILITY SECTOR G-0701 // CHAMBER 0${state.level}`, 28, CONFIG.HEIGHT - 24);
+  targetCtx.fillStyle = "rgba(0, 240, 255, 0.28)";
+  targetCtx.font = '600 10px "Segoe UI", system-ui, sans-serif';
+  targetCtx.textAlign = "left";
+  targetCtx.fillText(`FACILITY SECTOR G-0701 // CHAMBER 0${state.level}`, 28, CONFIG.HEIGHT - 24);
 
-  ctx.restore();
+  targetCtx.restore();
 }
 
 function drawVolcanicSilhouette() {
