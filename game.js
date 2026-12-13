@@ -307,6 +307,8 @@ function createLevelVents(levelNumber) {
     cycleTime: ventDef.phaseOffset,
     isActive: false,
     isWarning: false,
+    phaseProgress: 0,
+    remainingTime: CONFIG.VENT.inactiveDuration,
     plumePhase: Math.random() * Math.PI * 2,
   }));
 }
@@ -476,13 +478,22 @@ function updateMirrorProximity() {
  * Cycles basalt vents between inactive (safe) and active (dangerous) states.
  */
 function updateVents(dt) {
-  const totalCycle = CONFIG.VENT.inactiveDuration + CONFIG.VENT.activeDuration;
-  const warningStart = CONFIG.VENT.inactiveDuration - CONFIG.VENT.warningDuration;
+  const { inactiveDuration, warningDuration, activeDuration } = CONFIG.VENT;
+  const totalCycle = inactiveDuration + activeDuration;
+  const warningStart = inactiveDuration - warningDuration;
 
   for (const vent of state.vents) {
     vent.cycleTime = (vent.cycleTime + dt) % totalCycle;
-    vent.isActive = vent.cycleTime >= CONFIG.VENT.inactiveDuration;
+    vent.isActive = vent.cycleTime >= inactiveDuration;
     vent.isWarning = !vent.isActive && vent.cycleTime >= warningStart;
+    if (vent.isActive) {
+      const elapsedInActive = vent.cycleTime - inactiveDuration;
+      vent.phaseProgress = Math.max(0, Math.min(1, 1 - elapsedInActive / activeDuration));
+      vent.remainingTime = Math.max(0, activeDuration - elapsedInActive);
+    } else {
+      vent.phaseProgress = Math.max(0, Math.min(1, vent.cycleTime / inactiveDuration));
+      vent.remainingTime = Math.max(0, inactiveDuration - vent.cycleTime);
+    }
   }
 }
 
@@ -1207,6 +1218,25 @@ function drawBasaltVents() {
       }
     }
 
+    // Radial cycle countdown ring around vent perimeter
+    if (vent.phaseProgress > 0) {
+      ctx.strokeStyle = isActive
+        ? "rgba(255, 112, 67, 0.85)"
+        : isWarning
+          ? `rgba(255, 209, 102, ${(0.6 + pulse * 0.35).toFixed(3)})`
+          : "rgba(56, 189, 248, 0.36)";
+      ctx.lineWidth = isActive || isWarning ? 2.5 : 1.6;
+      ctx.beginPath();
+      ctx.arc(
+        x,
+        y,
+        radius + 6,
+        -Math.PI / 2,
+        -Math.PI / 2 + Math.PI * 2 * vent.phaseProgress
+      );
+      ctx.stroke();
+    }
+
     // Crisp state label below vent
     ctx.textAlign = "center";
     ctx.font = '600 11px "Segoe UI", system-ui, sans-serif';
@@ -1215,10 +1245,11 @@ function drawBasaltVents() {
       : isWarning
         ? CONFIG.COLORS.gold
         : CONFIG.COLORS.textMuted;
+    const remText = Number.isFinite(vent.remainingTime) ? ` ${vent.remainingTime.toFixed(1)}s` : "";
     ctx.fillText(
-      isActive ? "ACTIVE VENT" : isWarning ? "ERUPTING..." : "SAFE",
+      isActive ? `ACTIVE${remText}` : isWarning ? `ERUPTING${remText}` : `SAFE${remText}`,
       x,
-      y + radius + 15
+      y + radius + 18
     );
 
     ctx.restore();
@@ -1931,6 +1962,21 @@ function drawShadowHazard() {
 
     ctx.restore();
     return;
+  }
+
+  // 0. Subtle dotted path preview showing where the shadow echo will travel next
+  if (s.history.length > 4) {
+    ctx.strokeStyle = "rgba(217, 70, 239, 0.22)";
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([4, 8]);
+    ctx.beginPath();
+    ctx.moveTo(s.x, s.y);
+    const step = Math.max(1, Math.floor(s.history.length / 18));
+    for (let i = 1; i < s.history.length; i += step) {
+      ctx.lineTo(s.history[i].x, s.history[i].y);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
   }
 
   // 1. Fading cyberpunk purple neon afterimage trail behind the shadow
