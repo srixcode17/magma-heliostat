@@ -1,0 +1,10 @@
+{
+  "name": "magma-heliostat",
+  "version": "1.1.0",
+  "description": "Magma Heliostat — 2D geothermal solar-optics browser game",
+  "scripts": {
+    "check": "node --check game.js",
+    "test": "node --test tests/*.test.js"
+  },
+  "private": true
+}
