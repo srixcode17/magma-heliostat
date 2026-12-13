@@ -27,7 +27,7 @@ const CONFIG = {
     length: 128,
     minAngle: -0.26, // ~ -15 deg (sweeps beam left/high)
     maxAngle: 0.54,  // ~ +31 deg (sweeps beam right/low)
-    startAngle: 0.22,
+    startAngle: -0.18,
     rotateSpeed: 0.95, // radians per second
     precisionMultiplier: 0.38, // Shift-held fine-aim multiplier
     interactRadius: 150, // generous radius around mount & pedestal
@@ -651,6 +651,8 @@ function updateShadow(dt) {
 function checkShadowCollision() {
   const s = state.shadow;
   if (!s.enabled || !s.isActive) return false;
+  // Brief 0.25s materialization grace so the shadow is visible before its hitbox engages
+  if (state.elapsedTime < CONFIG.SHADOW.delaySeconds + 0.25) return false;
 
   const distance = Math.hypot(state.player.x - s.x, state.player.y - s.y);
   return distance <= CONFIG.PLAYER.hitRadius + CONFIG.SHADOW.hitRadius;
@@ -3049,7 +3051,13 @@ function showMainMenu() {
   stopFinalVictoryMusic();
   state.mode = "menu";
   state.isRunning = false;
+  state.elapsedTime = 0;
+  state.illumination = 0;
+  state.isCharged = false;
+  state.levelCompleted = false;
+  state.hasLost = false;
   state.mirror.isInteracting = false;
+  state.collector.isIlluminated = false;
   clearAllInputs();
   if (ui.pauseOverlay) ui.pauseOverlay.hidden = true;
   if (ui.completionOverlay) ui.completionOverlay.hidden = true;
