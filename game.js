@@ -142,10 +142,11 @@ const STAR_THRESHOLDS = {
 // 2. DOM REFERENCES & CANVAS CONTEXT
 // ============================================================================
 
-const canvas = document.getElementById("game-canvas");
-const ctx = canvas.getContext("2d");
+const hasDocument = typeof document !== "undefined";
+const canvas = hasDocument ? document.getElementById("game-canvas") : null;
+const ctx = canvas && typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;
 
-const ui = {
+const ui = hasDocument ? {
   toggleBtn: document.getElementById("btn-toggle"),
   resetBtn: document.getElementById("btn-reset"),
   statusText: document.getElementById("status-text"),
@@ -176,7 +177,7 @@ const ui = {
   loseMessage: document.getElementById("lose-message"),
   loseScore: document.getElementById("lose-score"),
   restartLevelBtn: document.getElementById("btn-restart-level"),
-};
+} : {};
 
 // ============================================================================
 // 3. GAME STATE
@@ -587,6 +588,45 @@ function getShadowProximityInfo() {
   return { active: true, stage, distance, danger, angle };
 }
 
+function updateMirrorRotation(dt) {
+  if (!state.mirror.isInteracting) return;
+
+  let rotateInput = 0;
+  if (state.keys.left) rotateInput -= 1;
+  if (state.keys.right) rotateInput += 1;
+
+  if (rotateInput !== 0) {
+    state.mirror.angle += rotateInput * CONFIG.MIRROR.rotateSpeed * dt;
+    state.mirror.angle = Math.max(
+      CONFIG.MIRROR.minAngle,
+      Math.min(CONFIG.MIRROR.maxAngle, state.mirror.angle)
+    );
+  }
+}
+
+function updateCollector(dt, levelCfg) {
+  state.collector.x += state.collector.direction * levelCfg.collectorSpeed * dt;
+  if (state.collector.x >= CONFIG.COLLECTOR.endX) {
+    state.collector.x = CONFIG.COLLECTOR.endX;
+    state.collector.direction = -1;
+  } else if (state.collector.x <= CONFIG.COLLECTOR.startX) {
+    state.collector.x = CONFIG.COLLECTOR.startX;
+    state.collector.direction = 1;
+  }
+}
+
+function updateEmbers(dt) {
+  for (const ember of state.embers) {
+    ember.y -= ember.speedY * dt;
+    ember.x += Math.sin(state.elapsedTime * 1.5 + ember.driftPhase) * 12 * dt;
+
+    if (ember.y < -10) {
+      ember.y = CONFIG.HEIGHT + 10;
+      ember.x = Math.random() * CONFIG.WIDTH;
+    }
+  }
+}
+
 /**
  * Advances player movement, vents, shadow hazard, mirror rotation, collector, and progress.
  * @param {number} dt - Time elapsed since previous frame in seconds.
@@ -619,29 +659,10 @@ function update(dt) {
   }
 
   // 3. Rotate mirror left (A) or right (D) ONLY while actively interacting within the disengage radius
-  if (state.mirror.isInteracting) {
-    let rotateInput = 0;
-    if (state.keys.left) rotateInput -= 1;
-    if (state.keys.right) rotateInput += 1;
-
-    if (rotateInput !== 0) {
-      state.mirror.angle += rotateInput * CONFIG.MIRROR.rotateSpeed * dt;
-      state.mirror.angle = Math.max(
-        CONFIG.MIRROR.minAngle,
-        Math.min(CONFIG.MIRROR.maxAngle, state.mirror.angle)
-      );
-    }
-  }
+  updateMirrorRotation(dt);
 
   // 4. Move the collector back and forth along its defined path
-  state.collector.x += state.collector.direction * levelCfg.collectorSpeed * dt;
-  if (state.collector.x >= CONFIG.COLLECTOR.endX) {
-    state.collector.x = CONFIG.COLLECTOR.endX;
-    state.collector.direction = -1;
-  } else if (state.collector.x <= CONFIG.COLLECTOR.startX) {
-    state.collector.x = CONFIG.COLLECTOR.startX;
-    state.collector.direction = 1;
-  }
+  updateCollector(dt, levelCfg);
 
   // 5. Recalculate beam reflection & collector illumination
   updateBeamAndHit();
@@ -659,15 +680,7 @@ function update(dt) {
   }
 
   // 7. Animate ambient rising volcanic embers
-  for (const ember of state.embers) {
-    ember.y -= ember.speedY * dt;
-    ember.x += Math.sin(state.elapsedTime * 1.5 + ember.driftPhase) * 12 * dt;
-
-    if (ember.y < -10) {
-      ember.y = CONFIG.HEIGHT + 10;
-      ember.x = Math.random() * CONFIG.WIDTH;
-    }
-  }
+  updateEmbers(dt);
 
   syncUI();
 }
@@ -2759,6 +2772,59 @@ function scheduleSynthVoice(audioCtx, dest, opts) {
   victoryAudio.activeSources.push(osc);
 }
 
+function createVictoryMixBus(audioCtx, now, opts) {
+  const {
+    masterVolume,
+    durationSeconds,
+    fadeOutDuration,
+    compressorThreshold,
+    compressorRatio,
+    delayTime,
+    delayFeedbackGain,
+    delayWetGain,
+    delayCutoff,
+  } = opts;
+
+  const songBus = audioCtx.createGain();
+  const compressor = audioCtx.createDynamicsCompressor();
+  compressor.threshold.setValueAtTime(compressorThreshold, now);
+  compressor.knee.setValueAtTime(12, now);
+  compressor.ratio.setValueAtTime(compressorRatio, now);
+  compressor.attack.setValueAtTime(0.005, now);
+  compressor.release.setValueAtTime(0.22, now);
+
+  songBus.gain.setValueAtTime(masterVolume, now);
+  songBus.gain.setValueAtTime(masterVolume, now + durationSeconds - fadeOutDuration);
+  songBus.gain.linearRampToValueAtTime(0.0001, now + durationSeconds);
+
+  songBus.connect(compressor);
+  compressor.connect(audioCtx.destination);
+  victoryAudio.songBus = songBus;
+
+  const delay = audioCtx.createDelay(1.0);
+  const delayFeedback = audioCtx.createGain();
+  const delayWet = audioCtx.createGain();
+  const delayFilter = audioCtx.createBiquadFilter();
+  delay.delayTime.setValueAtTime(delayTime, now);
+  delayFeedback.gain.setValueAtTime(delayFeedbackGain, now);
+  delayWet.gain.setValueAtTime(delayWetGain, now);
+  delayFilter.type = "lowpass";
+  delayFilter.frequency.setValueAtTime(delayCutoff, now);
+
+  delay.connect(delayFilter);
+  delayFilter.connect(delayFeedback);
+  delayFeedback.connect(delay);
+  delayFilter.connect(delayWet);
+  delayWet.connect(songBus);
+
+  const leadBus = audioCtx.createGain();
+  leadBus.gain.setValueAtTime(1.0, now);
+  leadBus.connect(songBus);
+  leadBus.connect(delay);
+
+  return { songBus, leadBus };
+}
+
 function scheduleVictoryTrack(audioCtx) {
   if (victoryAudio.hasPlayed || victoryAudio.isPlaying) return;
 
@@ -2771,44 +2837,17 @@ function scheduleVictoryTrack(audioCtx) {
 
   const now = audioCtx.currentTime + 0.03;
   const totalDur = VICTORY_MUSIC.durationSeconds;
-
-  const songBus = audioCtx.createGain();
-  const compressor = audioCtx.createDynamicsCompressor();
-  compressor.threshold.setValueAtTime(-14, now);
-  compressor.knee.setValueAtTime(12, now);
-  compressor.ratio.setValueAtTime(4, now);
-  compressor.attack.setValueAtTime(0.005, now);
-  compressor.release.setValueAtTime(0.22, now);
-
-  songBus.gain.setValueAtTime(VICTORY_MUSIC.masterVolume, now);
-  songBus.gain.setValueAtTime(VICTORY_MUSIC.masterVolume, now + totalDur - 0.9);
-  songBus.gain.linearRampToValueAtTime(0.0001, now + totalDur);
-
-  songBus.connect(compressor);
-  compressor.connect(audioCtx.destination);
-  victoryAudio.songBus = songBus;
-
-  // Lightweight sci-fi delay shimmer bus for crystalline lead & chimes
-  const delay = audioCtx.createDelay(1.0);
-  const delayFeedback = audioCtx.createGain();
-  const delayWet = audioCtx.createGain();
-  const delayFilter = audioCtx.createBiquadFilter();
-  delay.delayTime.setValueAtTime(0.22, now);
-  delayFeedback.gain.setValueAtTime(0.24, now);
-  delayWet.gain.setValueAtTime(0.32, now);
-  delayFilter.type = "lowpass";
-  delayFilter.frequency.setValueAtTime(3000, now);
-
-  delay.connect(delayFilter);
-  delayFilter.connect(delayFeedback);
-  delayFeedback.connect(delay);
-  delayFilter.connect(delayWet);
-  delayWet.connect(songBus);
-
-  const leadBus = audioCtx.createGain();
-  leadBus.gain.setValueAtTime(1.0, now);
-  leadBus.connect(songBus);
-  leadBus.connect(delay);
+  const { songBus, leadBus } = createVictoryMixBus(audioCtx, now, {
+    masterVolume: VICTORY_MUSIC.masterVolume,
+    durationSeconds: totalDur,
+    fadeOutDuration: 0.9,
+    compressorThreshold: -14,
+    compressorRatio: 4,
+    delayTime: 0.22,
+    delayFeedbackGain: 0.24,
+    delayWetGain: 0.32,
+    delayCutoff: 3000,
+  });
 
   // 1. Orchestral-style brass & timpani cadence accents (D major cosmic progression)
   const brassSwells = [
@@ -3012,44 +3051,17 @@ function scheduleChamber1VictoryTrack(audioCtx) {
 
   const now = audioCtx.currentTime + 0.03;
   const totalDur = CHAMBER1_MUSIC.durationSeconds;
-
-  const songBus = audioCtx.createGain();
-  const compressor = audioCtx.createDynamicsCompressor();
-  compressor.threshold.setValueAtTime(-15, now);
-  compressor.knee.setValueAtTime(12, now);
-  compressor.ratio.setValueAtTime(3.5, now);
-  compressor.attack.setValueAtTime(0.006, now);
-  compressor.release.setValueAtTime(0.2, now);
-
-  songBus.gain.setValueAtTime(CHAMBER1_MUSIC.masterVolume, now);
-  songBus.gain.setValueAtTime(CHAMBER1_MUSIC.masterVolume, now + totalDur - 0.85);
-  songBus.gain.linearRampToValueAtTime(0.0001, now + totalDur);
-
-  songBus.connect(compressor);
-  compressor.connect(audioCtx.destination);
-  victoryAudio.songBus = songBus;
-
-  // Crisp futuristic echo bus for solar-chime motif
-  const delay = audioCtx.createDelay(1.0);
-  const delayFeedback = audioCtx.createGain();
-  const delayWet = audioCtx.createGain();
-  const delayFilter = audioCtx.createBiquadFilter();
-  delay.delayTime.setValueAtTime(0.19, now);
-  delayFeedback.gain.setValueAtTime(0.2, now);
-  delayWet.gain.setValueAtTime(0.28, now);
-  delayFilter.type = "lowpass";
-  delayFilter.frequency.setValueAtTime(3400, now);
-
-  delay.connect(delayFilter);
-  delayFilter.connect(delayFeedback);
-  delayFeedback.connect(delay);
-  delayFilter.connect(delayWet);
-  delayWet.connect(songBus);
-
-  const leadBus = audioCtx.createGain();
-  leadBus.gain.setValueAtTime(1.0, now);
-  leadBus.connect(songBus);
-  leadBus.connect(delay);
+  const { songBus, leadBus } = createVictoryMixBus(audioCtx, now, {
+    masterVolume: CHAMBER1_MUSIC.masterVolume,
+    durationSeconds: totalDur,
+    fadeOutDuration: 0.85,
+    compressorThreshold: -15,
+    compressorRatio: 3.5,
+    delayTime: 0.19,
+    delayFeedbackGain: 0.2,
+    delayWetGain: 0.28,
+    delayCutoff: 3400,
+  });
 
   // 1. Warm futuristic sub-bass & soft horn support (A major -> Dmaj7 -> Esus4 -> A)
   const bassNotes = [
@@ -3208,10 +3220,42 @@ function gameLoop(timestamp) {
 }
 
 function init() {
+  if (!hasDocument || !canvas || !ctx) {
+    if (hasDocument) {
+      console.error("Magma Heliostat: Required #game-canvas 2D context is unavailable.");
+    }
+    return;
+  }
   bindEvents();
   resizeCanvas();
   startLevel(1);
   requestAnimationFrame(gameLoop);
 }
 
-init();
+if (hasDocument) {
+  init();
+}
+
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = {
+    CONFIG,
+    LEVELS,
+    STAR_THRESHOLDS,
+    state,
+    normalize,
+    getReflectedDirection,
+    intersectRayCircle,
+    getCanvasExitDistance,
+    updateBeamAndHit,
+    updateVents,
+    checkVentCollision,
+    updateShadow,
+    checkShadowCollision,
+    getShadowProximityInfo,
+    calculateLevelStars,
+    formatCompletionDuration,
+    createLevelVents,
+    resetPlayerState,
+    resetShadowState,
+  };
+}
