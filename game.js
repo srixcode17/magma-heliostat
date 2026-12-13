@@ -2705,6 +2705,9 @@ function completeCurrentLevel() {
   ui.completionScore.textContent = chargeText;
   ui.completionOverlay.hidden = false;
   syncUI();
+  if (ui.nextLevelBtn) {
+    ui.nextLevelBtn.focus();
+  }
 
   if (isFinalLevel) {
     ui.completionOverlay.dataset.victoryTrack = "final";
@@ -2757,6 +2760,9 @@ function triggerLose(reason) {
   ui.loseScore.textContent = `${Math.round(state.illumination)}%`;
   ui.loseOverlay.hidden = false;
   syncUI();
+  if (ui.restartLevelBtn) {
+    ui.restartLevelBtn.focus();
+  }
 }
 
 function handleCompletionAction() {

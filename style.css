@@ -1147,6 +1147,23 @@ kbd {
   }
 }
 
+@media (max-width: 960px) {
+  .hud-bar {
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    padding: 8px 12px;
+  }
+
+  .hud-stats {
+    gap: 6px;
+  }
+
+  .stat-pill {
+    min-width: 68px;
+    padding: 3px 8px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .completion-overlay,
   .completion-overlay-victory::before,
