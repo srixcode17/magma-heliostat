@@ -152,6 +152,9 @@ const ctx = canvas && typeof canvas.getContext === "function" ? canvas.getContex
 const ui = hasDocument ? {
   toggleBtn: document.getElementById("btn-toggle"),
   resetBtn: document.getElementById("btn-reset"),
+  menuOverlay: document.getElementById("main-menu-overlay"),
+  playC1Btn: document.getElementById("btn-play-c1"),
+  playC2Btn: document.getElementById("btn-play-c2"),
   statusText: document.getElementById("status-text"),
   chamberVal: document.getElementById("hud-chamber"),
   chargeVal: document.getElementById("hud-charge"),
@@ -2752,12 +2755,15 @@ function handleCompletionAction() {
 
 function syncUI() {
   const levelCfg = LEVELS[state.level] || LEVELS[1];
-  const isModalOpen = state.levelCompleted || state.hasLost;
+  const isMenuOpen = state.mode === "menu";
+  const isModalOpen = isMenuOpen || state.levelCompleted || state.hasLost;
 
   ui.toggleBtn.textContent = state.isRunning ? "Pause" : "Start";
   ui.toggleBtn.disabled = isModalOpen;
 
-  if (state.hasLost) {
+  if (isMenuOpen) {
+    ui.statusText.textContent = "Select a Chamber to begin the mission";
+  } else if (state.hasLost) {
     ui.statusText.textContent =
       state.loseReason === "shadow"
         ? "Caught by your 3-second delayed shadow! Click Restart Level 2 or press R"
@@ -2795,8 +2801,8 @@ function syncUI() {
 }
 
 function toggleRunState() {
-  // Keep gameplay paused after level completion or loss
-  if (state.levelCompleted || state.hasLost) return;
+  // Keep gameplay paused on menu, completion, or loss
+  if (state.mode === "menu" || state.levelCompleted || state.hasLost) return;
   state.isRunning = !state.isRunning;
   state.mode = state.isRunning ? "playing" : "paused";
   syncUI();
@@ -2888,6 +2894,7 @@ function startLevel(levelNumber) {
   resetShadowState((LEVELS[state.level] || LEVELS[1]).shadowEnabled);
 
   clearAllInputs();
+  if (ui.menuOverlay) ui.menuOverlay.hidden = true;
   ui.completionOverlay.hidden = true;
   ui.loseOverlay.hidden = true;
   ui.completionStarEls.forEach((starEl) => starEl.classList.remove("is-earned"));
@@ -2898,7 +2905,23 @@ function startLevel(levelNumber) {
   syncUI();
 }
 
+function showMainMenu() {
+  stopFinalVictoryMusic();
+  state.mode = "menu";
+  state.isRunning = false;
+  state.mirror.isInteracting = false;
+  clearAllInputs();
+  if (ui.completionOverlay) ui.completionOverlay.hidden = true;
+  if (ui.loseOverlay) ui.loseOverlay.hidden = true;
+  if (ui.menuOverlay) {
+    ui.menuOverlay.hidden = false;
+    if (ui.playC1Btn) ui.playC1Btn.focus();
+  }
+  syncUI();
+}
+
 function resetGame() {
+  if (state.mode === "menu") return;
   startLevel(state.level);
 }
 
@@ -2962,6 +2985,24 @@ function bindEvents() {
       toggleMirrorInteraction();
     }
   });
+
+  if (ui.playC1Btn) {
+    ui.playC1Btn.addEventListener("click", (event) => {
+      unlockVictoryAudio();
+      startLevel(1);
+      event.currentTarget.blur();
+      canvas.focus();
+    });
+  }
+
+  if (ui.playC2Btn) {
+    ui.playC2Btn.addEventListener("click", (event) => {
+      unlockVictoryAudio();
+      startLevel(2);
+      event.currentTarget.blur();
+      canvas.focus();
+    });
+  }
 
   ui.toggleBtn.addEventListener("click", (event) => {
     unlockVictoryAudio();
@@ -3633,6 +3674,7 @@ function init() {
   bindEvents();
   resizeCanvas();
   startLevel(1);
+  showMainMenu();
   requestAnimationFrame(gameLoop);
 }
 

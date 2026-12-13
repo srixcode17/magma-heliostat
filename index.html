@@ -50,6 +50,36 @@
           aria-label="Magma Heliostat game canvas"
         ></canvas>
 
+        <!-- Main Menu Overlay -->
+        <div
+          class="completion-overlay"
+          id="main-menu-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="menu-title"
+        >
+          <div class="completion-card menu-card">
+            <div class="completion-crest completion-crest-victory" aria-hidden="true">
+              <span class="crest-orbit"></span>
+              <span class="crest-core"></span>
+            </div>
+            <p class="completion-eyebrow">Sector G-0701 &bull; Geothermal Optics</p>
+            <h2 class="completion-title" id="menu-title">MAGMA HELIOSTAT</h2>
+            <p class="completion-message">
+              Approach the heliostat mount, align the reflected solar beam onto the
+              moving collector, and stabilize each volcanic chamber.
+            </p>
+            <div class="menu-chamber-actions">
+              <button type="button" class="btn btn-primary btn-lg" id="btn-play-c1">
+                Play Chamber 01
+              </button>
+              <button type="button" class="btn btn-secondary btn-lg" id="btn-play-c2">
+                Play Chamber 02
+              </button>
+            </div>
+          </div>
+        </div>
+
         <!-- Level Completion Screen Overlay -->
         <div
           class="completion-overlay completion-overlay-victory"
