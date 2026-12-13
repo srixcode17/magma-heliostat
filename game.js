@@ -240,6 +240,7 @@ const state = {
     isPlayerNear: false,
     isInteracting: false,
     isAtLimit: false,
+    activationPulse: 0,
   },
 
   collector: {
@@ -500,6 +501,8 @@ function updateMirrorProximity() {
   if (state.player.interactBufferTimer > 0) {
     if (state.mirror.isPlayerNear && !state.mirror.isInteracting) {
       state.mirror.isInteracting = true;
+      state.mirror.activationPulse = 1;
+      spawnSparkBurst(state.mirror.x, state.mirror.y, "#00f0ff", 10, 95);
       state.player.interactBufferTimer = 0;
     }
   }
@@ -655,6 +658,9 @@ function getShadowProximityInfo() {
 }
 
 function updateMirrorRotation(dt) {
+  if (state.mirror.activationPulse > 0) {
+    state.mirror.activationPulse = Math.max(0, state.mirror.activationPulse - dt * 2.6);
+  }
   if (!state.mirror.isInteracting) {
     state.mirror.isAtLimit = false;
     return;
@@ -1610,6 +1616,17 @@ function drawHeliostatMount() {
   }
   ctx.restore();
 
+  // 1b. Expanding activation pulse ring on mirror engage
+  if (state.mirror.activationPulse > 0) {
+    const p = state.mirror.activationPulse;
+    const burstR = 45 + (1 - p) * 95;
+    ctx.strokeStyle = `rgba(0, 240, 255, ${(p * 0.8).toFixed(3)})`;
+    ctx.lineWidth = 2.5 * p;
+    ctx.beginPath();
+    ctx.arc(x, y, burstR, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
   // 2. Glowing neon-cyan optical control tether when interaction is active
   if (isInteracting) {
     ctx.save();
@@ -1893,6 +1910,23 @@ function drawCollector() {
   ctx.beginPath();
   ctx.arc(x, y, r - 9, 0, Math.PI * 2);
   ctx.fill();
+
+  // 5b. Radial illumination charge arc around collector core
+  if (state.illumination > 0) {
+    const chargeRatio = Math.min(1, state.illumination / 100);
+    ctx.strokeStyle = isIlluminated ? "#fff4cc" : "#ffd166";
+    ctx.lineWidth = 3.2;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.arc(
+      x,
+      y,
+      r - 3,
+      -Math.PI / 2,
+      -Math.PI / 2 + Math.PI * 2 * chargeRatio
+    );
+    ctx.stroke();
+  }
 
   // 6. Impact flare where the sunlight beam strikes the collector
   if (isIlluminated && hitPoint) {
@@ -2715,6 +2749,8 @@ function toggleMirrorInteraction() {
     state.player.interactBufferTimer = 0;
   } else if (state.mirror.isPlayerNear) {
     state.mirror.isInteracting = true;
+    state.mirror.activationPulse = 1;
+    spawnSparkBurst(state.mirror.x, state.mirror.y, "#00f0ff", 10, 95);
     state.player.interactBufferTimer = 0;
   } else {
     state.player.interactBufferTimer = CONFIG.PLAYER.interactBufferWindow;
@@ -2760,6 +2796,7 @@ function startLevel(levelNumber) {
   state.mirror.angle = CONFIG.MIRROR.startAngle;
   state.mirror.isInteracting = false;
   state.mirror.isAtLimit = false;
+  state.mirror.activationPulse = 0;
   state.collector.x = CONFIG.COLLECTOR.startX;
   state.collector.direction = 1;
   state.collector.isIlluminated = false;
