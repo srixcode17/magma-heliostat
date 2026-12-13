@@ -747,7 +747,8 @@ function updateEmbers(dt) {
     sp.vy *= 0.94;
     sp.life -= dt;
     if (sp.life <= 0) {
-      state.sparks.splice(i, 1);
+      state.sparks[i] = state.sparks[state.sparks.length - 1];
+      state.sparks.pop();
     }
   }
 }
@@ -880,6 +881,9 @@ function updatePlayer(dt) {
     p.trailTimer += dt;
     if (p.trailTimer >= CONFIG.PLAYER.trailInterval) {
       p.trailTimer = 0;
+      if (p.trails.length >= 32) {
+        p.trails.shift();
+      }
       p.trails.push({
         x: p.x + (Math.random() - 0.5) * 10,
         y: p.y + 18 + (Math.random() - 0.5) * 4,
@@ -889,14 +893,16 @@ function updatePlayer(dt) {
     }
   }
 
-  for (let i = p.trails.length - 1; i >= 0; i--) {
+  let writeIdx = 0;
+  for (let i = 0; i < p.trails.length; i++) {
     const spark = p.trails[i];
     spark.alpha -= dt * CONFIG.PLAYER.trailFadeRate;
     spark.y -= dt * CONFIG.PLAYER.trailRiseSpeed;
-    if (spark.alpha <= 0) {
-      p.trails.splice(i, 1);
+    if (spark.alpha > 0) {
+      p.trails[writeIdx++] = spark;
     }
   }
+  p.trails.length = writeIdx;
 }
 
 // ============================================================================
@@ -2808,65 +2814,120 @@ function handleCompletionAction() {
   }
 }
 
+const lastUiSnapshot = {
+  toggleText: "",
+  toggleDisabled: null,
+  isPaused: null,
+  pauseEyebrow: "",
+  statusText: "",
+  chamber: "",
+  charge: "",
+  time: "",
+  pace: "",
+  paceColor: "",
+};
+
 function syncUI() {
+  if (!hasDocument || !ui.toggleBtn) return;
   const levelCfg = LEVELS[state.level] || LEVELS[1];
   const isMenuOpen = state.mode === "menu";
   const isModalOpen = isMenuOpen || state.levelCompleted || state.hasLost;
 
-  ui.toggleBtn.textContent = state.isRunning ? "Pause" : "Start";
-  ui.toggleBtn.disabled = isModalOpen;
+  const toggleText = state.isRunning ? "Pause" : "Start";
+  if (lastUiSnapshot.toggleText !== toggleText) {
+    ui.toggleBtn.textContent = toggleText;
+    lastUiSnapshot.toggleText = toggleText;
+  }
+  if (lastUiSnapshot.toggleDisabled !== isModalOpen) {
+    ui.toggleBtn.disabled = isModalOpen;
+    lastUiSnapshot.toggleDisabled = isModalOpen;
+  }
 
   if (ui.pauseOverlay) {
     const isPaused = state.mode === "paused";
-    ui.pauseOverlay.hidden = !isPaused;
+    if (lastUiSnapshot.isPaused !== isPaused) {
+      ui.pauseOverlay.hidden = !isPaused;
+      lastUiSnapshot.isPaused = isPaused;
+    }
     if (isPaused && ui.pauseEyebrow) {
-      ui.pauseEyebrow.textContent = `Sector G-0701 • Chamber ${levelCfg.chamberLabel}`;
+      const eyebrow = `Sector G-0701 • Chamber ${levelCfg.chamberLabel}`;
+      if (lastUiSnapshot.pauseEyebrow !== eyebrow) {
+        ui.pauseEyebrow.textContent = eyebrow;
+        lastUiSnapshot.pauseEyebrow = eyebrow;
+      }
     }
   }
 
+  let nextStatus = "";
   if (isMenuOpen) {
-    ui.statusText.textContent = "Select a Chamber to begin the mission";
+    nextStatus = "Select a Chamber to begin the mission";
   } else if (state.hasLost) {
-    ui.statusText.textContent =
+    nextStatus =
       state.loseReason === "shadow"
         ? "Caught by your 3-second delayed shadow! Click Restart Level 2 or press R"
         : "Scorched by an active basalt vent! Click Restart Level 2 or press R";
   } else if (state.levelCompleted) {
-    ui.statusText.textContent =
+    nextStatus =
       state.level === 1
         ? "CHAMBER 01 — STABILIZED! Continue to Level 2 or press R to replay"
         : "MISSION COMPLETED! Click Restart Game to play again or press R to replay Chamber 02";
   } else if (!state.isRunning) {
-    ui.statusText.textContent = "Paused — Press Space or Start to resume";
+    nextStatus = "Paused — Press Space or Start to resume";
   } else {
     const shadowProx = getShadowProximityInfo();
     if (shadowProx.stage === "critical") {
-      ui.statusText.textContent = "SHADOW CRITICAL — Move to dodge!";
+      nextStatus = "SHADOW CRITICAL — Move to dodge!";
     } else if (state.collector.isIlluminated) {
-      ui.statusText.textContent = state.mirror.isInteracting
+      nextStatus = state.mirror.isInteracting
         ? "Sunlight Aligned — Charging Collector! (E to exit mirror)"
         : "Sunlight Aligned — Charging Collector!";
     } else if (state.mirror.isInteracting) {
-      ui.statusText.textContent = "Operating Mirror — Use A / D to rotate (Press E to exit)";
+      nextStatus = "Operating Mirror — Use A / D to rotate (Press E to exit)";
     } else if (state.mirror.isPlayerNear) {
-      ui.statusText.textContent = "Near Heliostat Mount — Press E to operate mirror";
+      nextStatus = "Near Heliostat Mount — Press E to operate mirror";
     } else {
-      ui.statusText.textContent =
+      nextStatus =
         state.level === 2
           ? "Level 2: Dodge active vents & your 3s shadow — reach the Heliostat Mount"
           : "Use Arrow keys to approach the Heliostat Mount";
     }
   }
 
-  ui.chamberVal.textContent = levelCfg.chamberLabel;
-  ui.chargeVal.textContent = `${Math.round(state.illumination)}%`;
+  if (lastUiSnapshot.statusText !== nextStatus) {
+    ui.statusText.textContent = nextStatus;
+    lastUiSnapshot.statusText = nextStatus;
+  }
+
+  if (lastUiSnapshot.chamber !== levelCfg.chamberLabel) {
+    ui.chamberVal.textContent = levelCfg.chamberLabel;
+    lastUiSnapshot.chamber = levelCfg.chamberLabel;
+  }
+
+  const chargeText = `${Math.round(state.illumination)}%`;
+  if (lastUiSnapshot.charge !== chargeText) {
+    ui.chargeVal.textContent = chargeText;
+    lastUiSnapshot.charge = chargeText;
+  }
+
   if (ui.timeVal) {
-    ui.timeVal.textContent = formatCompletionDuration(state.elapsedTime);
+    const timeText = formatCompletionDuration(state.elapsedTime);
+    if (lastUiSnapshot.time !== timeText) {
+      ui.timeVal.textContent = timeText;
+      lastUiSnapshot.time = timeText;
+    }
   }
   if (ui.paceVal) {
     const projected = getCurrentProjectedStars(state.level, state.elapsedTime);
-    ui.paceVal.textContent = "★".repeat(projected) + "☆".repeat(3 - projected);
-    ui.paceVal.style.color = projected === 3 ? "#ffd166" : projected === 2 ? "#67e8f9" : "#9fb7d3";
+    const paceText = "★".repeat(projected) + "☆".repeat(3 - projected);
+    const paceColor = projected === 3 ? "#ffd166" : projected === 2 ? "#67e8f9" : "#9fb7d3";
+    if (lastUiSnapshot.pace !== paceText) {
+      ui.paceVal.textContent = paceText;
+      lastUiSnapshot.pace = paceText;
+    }
+    if (lastUiSnapshot.paceColor !== paceColor) {
+      ui.paceVal.style.color = paceColor;
+      lastUiSnapshot.paceColor = paceColor;
+    }
   }
   ui.mirrorsVal.textContent = "1 / 1";
 }
