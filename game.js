@@ -989,6 +989,35 @@ function drawVolcanicSilhouette() {
   ctx.closePath();
   ctx.fill();
 
+  // 1b. Mid-ground ancient basalt pillars & geothermal arch supports
+  const pillars = [
+    { x: 265, topY: 365, w: 34, h: 195 },
+    { x: 465, topY: 332, w: 40, h: 215 },
+    { x: 760, topY: 342, w: 38, h: 205 },
+    { x: 965, topY: 355, w: 36, h: 195 },
+  ];
+  for (const pil of pillars) {
+    ctx.fillStyle = "#0a1122";
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.14)";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(pil.x - pil.w * 0.5, pil.topY + pil.h);
+    ctx.lineTo(pil.x - pil.w * 0.38, pil.topY);
+    ctx.lineTo(pil.x + pil.w * 0.38, pil.topY);
+    ctx.lineTo(pil.x + pil.w * 0.5, pil.topY + pil.h);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Subtle warm geothermal rune slit down the pillar center
+    ctx.strokeStyle = `rgba(255, 168, 60, ${0.14 + pulse * 0.12})`;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(pil.x, pil.topY + 18);
+    ctx.lineTo(pil.x, pil.topY + 76);
+    ctx.stroke();
+  }
+
   // 2. Futuristic research structures & geothermal cooling towers on the far ridge
   // Left cooling tower silhouette
   ctx.fillStyle = "#0d162c";
