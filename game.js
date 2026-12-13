@@ -45,13 +45,14 @@ const CONFIG = {
     startY: 540,
     radius: 22,
     hitRadius: 16,   // tight collision radius for fair hazard detection
-    maxSpeed: 280,   // pixels per second
-    smoothing: 14,   // higher = snappier acceleration & braking
+    maxSpeed: 295,   // pixels per second
+    smoothing: 16,   // higher = snappier acceleration & braking
     moveThreshold: 18,
     strideDivisor: 35,
     trailInterval: 0.055,
     trailFadeRate: 1.9,
     trailRiseSpeed: 14,
+    interactBufferWindow: 0.16,
     boundPadding: { x: 34, top: 44, bottom: 42 },
   },
 
@@ -184,8 +185,8 @@ const ui = hasDocument ? {
 // ============================================================================
 
 const INPUT_BINDINGS = {
-  moveUp: ["ArrowUp"],
-  moveDown: ["ArrowDown"],
+  moveUp: ["ArrowUp", "KeyW"],
+  moveDown: ["ArrowDown", "KeyS"],
   moveLeft: ["ArrowLeft"],
   moveRight: ["ArrowRight"],
   rotateLeft: ["KeyA"],
@@ -225,6 +226,7 @@ const state = {
     strideTime: 0,
     trailTimer: 0,
     trails: [],
+    interactBufferTimer: 0,
   },
 
   mirror: {
@@ -445,6 +447,14 @@ function updateMirrorProximity() {
     state.mirror.isInteracting = false;
     state.keys.left = false;
     state.keys.right = false;
+  }
+
+  // Consume buffered interact press as soon as the player enters range
+  if (state.player.interactBufferTimer > 0) {
+    if (state.mirror.isPlayerNear && !state.mirror.isInteracting) {
+      state.mirror.isInteracting = true;
+      state.player.interactBufferTimer = 0;
+    }
   }
 }
 
@@ -690,11 +700,15 @@ function update(dt) {
  */
 function updatePlayer(dt) {
   const p = state.player;
+  if (p.interactBufferTimer > 0) {
+    p.interactBufferTimer = Math.max(0, p.interactBufferTimer - dt);
+  }
+
   let moveX = 0;
   let moveY = 0;
 
-  if (state.playerKeys.left) moveX -= 1;
-  if (state.playerKeys.right) moveX += 1;
+  if (state.playerKeys.left || (!state.mirror.isInteracting && state.keys.left)) moveX -= 1;
+  if (state.playerKeys.right || (!state.mirror.isInteracting && state.keys.right)) moveX += 1;
   if (state.playerKeys.up) moveY -= 1;
   if (state.playerKeys.down) moveY += 1;
 
@@ -2441,8 +2455,12 @@ function toggleMirrorInteraction() {
     state.mirror.isInteracting = false;
     state.keys.left = false;
     state.keys.right = false;
+    state.player.interactBufferTimer = 0;
   } else if (state.mirror.isPlayerNear) {
     state.mirror.isInteracting = true;
+    state.player.interactBufferTimer = 0;
+  } else {
+    state.player.interactBufferTimer = CONFIG.PLAYER.interactBufferWindow;
   }
   syncUI();
 }
@@ -2457,6 +2475,7 @@ function resetPlayerState() {
   state.player.strideTime = 0;
   state.player.trailTimer = 0;
   state.player.trails = [];
+  state.player.interactBufferTimer = 0;
 }
 
 function resetShadowState(enabled) {
