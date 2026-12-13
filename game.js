@@ -47,6 +47,11 @@ const CONFIG = {
     hitRadius: 16,   // tight collision radius for fair hazard detection
     maxSpeed: 280,   // pixels per second
     smoothing: 14,   // higher = snappier acceleration & braking
+    moveThreshold: 18,
+    strideDivisor: 35,
+    trailInterval: 0.055,
+    trailFadeRate: 1.9,
+    trailRiseSpeed: 14,
     boundPadding: { x: 34, top: 44, bottom: 42 },
   },
 
@@ -65,13 +70,29 @@ const CONFIG = {
     hitRadius: 12,
     trailInterval: 0.05,
     trailLifetime: 0.7,
+    warnMaxDistance: 220,
+    approachingDistance: 140,
+    criticalDistance: 80,
+  },
+
+  HUD: {
+    barWidth: 360,
+    barHeight: 16,
+    marginRight: 36,
+    topY: 32,
   },
 
   COLORS: {
-    skyTop: "#120c0e",
-    skyBottom: "#241311",
+    obsidian: "#050814",
+    navy: "#0a1124",
+    slate: "#11162a",
+    cyan: "#00f0ff",
+    cyanSoft: "#67e8f9",
+    sky: "#38bdf8",
+    purple: "#c026d3",
+    purpleBright: "#e879f9",
     magmaGlow: "rgba(255, 87, 34, 0.26)",
-    gridLine: "rgba(255, 170, 100, 0.06)",
+    gridLine: "rgba(0, 240, 255, 0.045)",
     basaltDark: "#1c1315",
     basaltRim: "#3a2521",
     bronze: "#b87a3d",
@@ -79,8 +100,8 @@ const CONFIG = {
     sunCore: "#fff4cc",
     ember: "#ff9800",
     magma: "#ff5722",
-    textLight: "#f6ede4",
-    textMuted: "#b8a398",
+    textLight: "#eef6ff",
+    textMuted: "#9fb7d3",
   },
 };
 
@@ -534,7 +555,7 @@ function getShadowProximityInfo() {
   const distance = Math.hypot(dx, dy);
   const angle = distance > 0.0001 ? Math.atan2(dy, dx) : 0;
 
-  const warnMax = 220;
+  const warnMax = CONFIG.SHADOW.warnMaxDistance;
   const catchRadius = CONFIG.PLAYER.hitRadius + CONFIG.SHADOW.hitRadius;
   const span = Math.max(1, warnMax - catchRadius);
   const danger = distance <= warnMax
@@ -542,9 +563,9 @@ function getShadowProximityInfo() {
     : 0;
 
   let stage = "safe";
-  if (distance <= 80) {
+  if (distance <= CONFIG.SHADOW.criticalDistance) {
     stage = "critical";
-  } else if (distance <= 140) {
+  } else if (distance <= CONFIG.SHADOW.approachingDistance) {
     stage = "approaching";
   } else if (distance <= warnMax) {
     stage = "caution";
@@ -699,10 +720,10 @@ function updatePlayer(dt) {
 
   // Update stride animation and ember trail sparks when moving
   const speed = Math.hypot(p.vx, p.vy);
-  if (speed > 18) {
-    p.strideTime += dt * (speed / 35);
+  if (speed > CONFIG.PLAYER.moveThreshold) {
+    p.strideTime += dt * (speed / CONFIG.PLAYER.strideDivisor);
     p.trailTimer += dt;
-    if (p.trailTimer >= 0.055) {
+    if (p.trailTimer >= CONFIG.PLAYER.trailInterval) {
       p.trailTimer = 0;
       p.trails.push({
         x: p.x + (Math.random() - 0.5) * 10,
@@ -715,8 +736,8 @@ function updatePlayer(dt) {
 
   for (let i = p.trails.length - 1; i >= 0; i--) {
     const spark = p.trails[i];
-    spark.alpha -= dt * 1.9;
-    spark.y -= dt * 14;
+    spark.alpha -= dt * CONFIG.PLAYER.trailFadeRate;
+    spark.y -= dt * CONFIG.PLAYER.trailRiseSpeed;
     if (spark.alpha <= 0) {
       p.trails.splice(i, 1);
     }
@@ -2044,10 +2065,10 @@ function drawEmbers() {
 }
 
 function drawIlluminationProgress() {
-  const barWidth = 360;
-  const barHeight = 16;
-  const barX = CONFIG.WIDTH - barWidth - 36;
-  const barY = 32;
+  const barWidth = CONFIG.HUD.barWidth;
+  const barHeight = CONFIG.HUD.barHeight;
+  const barX = CONFIG.WIDTH - barWidth - CONFIG.HUD.marginRight;
+  const barY = CONFIG.HUD.topY;
   const ratio = state.illumination / 100;
   const isLit = state.collector.isIlluminated;
   const panelX = barX - 18;
