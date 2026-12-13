@@ -1159,6 +1159,33 @@ function drawVolcanicSilhouette() {
     ctx.stroke();
   }
 
+  // 5. Animated molten magma trench along the lower caldera rim
+  const magmaTopY = CONFIG.HEIGHT - 22;
+  const magmaGrad = ctx.createLinearGradient(0, magmaTopY, 0, CONFIG.HEIGHT);
+  magmaGrad.addColorStop(0, "rgba(255, 87, 34, 0.20)");
+  magmaGrad.addColorStop(0.45, "rgba(255, 120, 20, 0.44)");
+  magmaGrad.addColorStop(1, "rgba(255, 196, 70, 0.58)");
+  ctx.fillStyle = magmaGrad;
+  ctx.beginPath();
+  ctx.moveTo(0, CONFIG.HEIGHT);
+  for (let x = 0; x <= CONFIG.WIDTH; x += 64) {
+    const wave = Math.sin(x * 0.014 + state.elapsedTime * 2.1) * 4;
+    ctx.lineTo(x, magmaTopY + wave);
+  }
+  ctx.lineTo(CONFIG.WIDTH, CONFIG.HEIGHT);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.strokeStyle = `rgba(255, 209, 102, ${(0.35 + 0.25 * crackPulse).toFixed(3)})`;
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  for (let x = 0; x <= CONFIG.WIDTH; x += 64) {
+    const wave = Math.sin(x * 0.014 + state.elapsedTime * 2.1) * 4;
+    if (x === 0) ctx.moveTo(x, magmaTopY + wave);
+    else ctx.lineTo(x, magmaTopY + wave);
+  }
+  ctx.stroke();
+
   ctx.restore();
 }
 
