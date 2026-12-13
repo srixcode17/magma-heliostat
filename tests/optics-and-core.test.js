@@ -13,10 +13,13 @@ const {
   updateVents,
   checkVentCollision,
   calculateLevelStars,
+  getCurrentProjectedStars,
   formatCompletionDuration,
   createLevelVents,
   resetPlayerState,
   resetShadowState,
+  updateMirrorRotation,
+  updateCollector,
 } = require("../game.js");
 
 test("normalize returns unit vector and handles zero vector safely", () => {
@@ -115,4 +118,47 @@ test("resetShadowState initializes history only when enabled", () => {
   resetShadowState(true);
   assert.equal(state.shadow.enabled, true);
   assert.equal(state.shadow.history.length, 1);
+});
+
+test("getCurrentProjectedStars reflects chamber star thresholds", () => {
+  assert.equal(getCurrentProjectedStars(1, 5), 3);
+  assert.equal(getCurrentProjectedStars(1, 18), 2);
+  assert.equal(getCurrentProjectedStars(1, 30), 1);
+});
+
+test("updateMirrorRotation respects precision mode and angle limits", () => {
+  state.mirror.isInteracting = true;
+  state.mirror.angle = 0;
+  state.keys.left = false;
+  state.keys.right = true;
+  state.keys.precision = false;
+  updateMirrorRotation(0.1);
+  const normalAngle = state.mirror.angle;
+
+  state.mirror.angle = 0;
+  state.keys.precision = true;
+  updateMirrorRotation(0.1);
+  const fineAngle = state.mirror.angle;
+
+  assert.ok(fineAngle > 0 && fineAngle < normalAngle);
+
+  state.mirror.angle = CONFIG.MIRROR.maxAngle;
+  state.keys.precision = false;
+  updateMirrorRotation(0.5);
+  assert.equal(state.mirror.angle, CONFIG.MIRROR.maxAngle);
+  assert.equal(state.mirror.isAtLimit, true);
+});
+
+test("updateCollector bounces cleanly at track endpoints", () => {
+  state.collector.x = CONFIG.COLLECTOR.endX - 1;
+  state.collector.direction = 1;
+  updateCollector(0.1, LEVELS[1]);
+  assert.equal(state.collector.x, CONFIG.COLLECTOR.endX);
+  assert.equal(state.collector.direction, -1);
+
+  state.collector.x = CONFIG.COLLECTOR.startX + 1;
+  state.collector.direction = -1;
+  updateCollector(0.1, LEVELS[1]);
+  assert.equal(state.collector.x, CONFIG.COLLECTOR.startX);
+  assert.equal(state.collector.direction, 1);
 });

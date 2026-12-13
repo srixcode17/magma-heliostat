@@ -272,6 +272,7 @@ const state = {
   isCharged: false,
   levelCompleted: false, // Prevents completion screen from triggering repeatedly
   levelStars: { 1: 0, 2: 0 }, // Independent 1-3 star rating per level
+  bestStars: { 1: 0, 2: 0 },  // Best earned stars preserved across level resets
   hasLost: false,
   loseReason: null, // "vent" | "shadow"
 };
@@ -2368,6 +2369,14 @@ function formatCompletionDuration(seconds) {
   return `${mins}m ${rem}s`;
 }
 
+function getCurrentProjectedStars(levelNumber, elapsedTime) {
+  const thresholds = STAR_THRESHOLDS[levelNumber] || STAR_THRESHOLDS[1];
+  const safeTime = Math.max(0, Number.isFinite(elapsedTime) ? elapsedTime : 0);
+  if (safeTime <= thresholds.threeStarMaxTime) return 3;
+  if (safeTime <= thresholds.twoStarMaxTime) return 2;
+  return 1;
+}
+
 /**
  * Calculates an independent 1-3 star rating for a single completed level
  * using objective completion, completion time, and average charge rate.
@@ -2420,6 +2429,7 @@ function completeCurrentLevel() {
   const chargeText = `${Math.round(state.illumination)}%`;
   const earnedStars = calculateLevelStars(state.level, state.elapsedTime, state.illumination);
   state.levelStars[state.level] = earnedStars;
+  state.bestStars[state.level] = Math.max(state.bestStars[state.level] || 0, earnedStars);
 
   ui.completionOverlay.classList.toggle("completion-overlay-final", isFinalLevel);
   ui.completionCard.classList.toggle("completion-card-final", isFinalLevel);
@@ -2614,10 +2624,15 @@ function startLevel(levelNumber) {
   state.elapsedTime = 0;
   state.mirror.angle = CONFIG.MIRROR.startAngle;
   state.mirror.isInteracting = false;
+  state.mirror.isAtLimit = false;
   state.collector.x = CONFIG.COLLECTOR.startX;
   state.collector.direction = 1;
   state.collector.isIlluminated = false;
   state.collector.hitPoint = null;
+  state.beam.endX = CONFIG.MIRROR.x;
+  state.beam.endY = CONFIG.MIRROR.y;
+  state.beam.railCrossX = CONFIG.MIRROR.x;
+  state.beam.aimDelta = Infinity;
   state.illumination = 0;
   state.isCharged = false;
   state.levelCompleted = false;
@@ -3399,9 +3414,12 @@ if (typeof module !== "undefined" && module.exports) {
     checkShadowCollision,
     getShadowProximityInfo,
     calculateLevelStars,
+    getCurrentProjectedStars,
     formatCompletionDuration,
     createLevelVents,
     resetPlayerState,
     resetShadowState,
+    updateMirrorRotation,
+    updateCollector,
   };
 }
