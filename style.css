@@ -318,6 +318,17 @@ body {
 /* --------------------------------------------------------------------------
    Level Completion & Lose Overlays
    -------------------------------------------------------------------------- */
+.menu-card {
+  width: min(500px, 92%);
+}
+
+.menu-chamber-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+
 .completion-overlay[hidden] {
   display: none;
 }
@@ -1133,6 +1144,23 @@ kbd {
   kbd {
     padding: 1px 4px;
     font-size: 0.66rem;
+  }
+}
+
+@media (max-width: 960px) {
+  .hud-bar {
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    padding: 8px 12px;
+  }
+
+  .hud-stats {
+    gap: 6px;
+  }
+
+  .stat-pill {
+    min-width: 68px;
+    padding: 3px 8px;
   }
 }
 

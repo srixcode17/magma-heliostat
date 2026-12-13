@@ -16,7 +16,8 @@ const CONFIG = {
   WIDTH: 1280,
   HEIGHT: 720,
   MAX_DELTA_TIME: 0.05,
-  EMBER_COUNT: 32,
+  EMBER_COUNT: 40,
+  MAX_SPARKS: 64,
 
   // Solar aperture (top-left) and heliostat pedestal (lower-left)
   SUN_POS: { x: 170, y: 75 },
@@ -26,8 +27,9 @@ const CONFIG = {
     length: 128,
     minAngle: -0.26, // ~ -15 deg (sweeps beam left/high)
     maxAngle: 0.54,  // ~ +31 deg (sweeps beam right/low)
-    startAngle: 0.22,
+    startAngle: -0.18,
     rotateSpeed: 0.95, // radians per second
+    precisionMultiplier: 0.38, // Shift-held fine-aim multiplier
     interactRadius: 150, // generous radius around mount & pedestal
   },
 
@@ -45,8 +47,14 @@ const CONFIG = {
     startY: 540,
     radius: 22,
     hitRadius: 16,   // tight collision radius for fair hazard detection
-    maxSpeed: 280,   // pixels per second
-    smoothing: 14,   // higher = snappier acceleration & braking
+    maxSpeed: 295,   // pixels per second
+    smoothing: 16,   // higher = snappier acceleration & braking
+    moveThreshold: 18,
+    strideDivisor: 35,
+    trailInterval: 0.055,
+    trailFadeRate: 1.9,
+    trailRiseSpeed: 14,
+    interactBufferWindow: 0.16,
     boundPadding: { x: 34, top: 44, bottom: 42 },
   },
 
@@ -65,13 +73,29 @@ const CONFIG = {
     hitRadius: 12,
     trailInterval: 0.05,
     trailLifetime: 0.7,
+    warnMaxDistance: 220,
+    approachingDistance: 140,
+    criticalDistance: 80,
+  },
+
+  HUD: {
+    barWidth: 360,
+    barHeight: 16,
+    marginRight: 36,
+    topY: 32,
   },
 
   COLORS: {
-    skyTop: "#120c0e",
-    skyBottom: "#241311",
+    obsidian: "#050814",
+    navy: "#0a1124",
+    slate: "#11162a",
+    cyan: "#00f0ff",
+    cyanSoft: "#67e8f9",
+    sky: "#38bdf8",
+    purple: "#c026d3",
+    purpleBright: "#e879f9",
     magmaGlow: "rgba(255, 87, 34, 0.26)",
-    gridLine: "rgba(255, 170, 100, 0.06)",
+    gridLine: "rgba(0, 240, 255, 0.045)",
     basaltDark: "#1c1315",
     basaltRim: "#3a2521",
     bronze: "#b87a3d",
@@ -79,8 +103,8 @@ const CONFIG = {
     sunCore: "#fff4cc",
     ember: "#ff9800",
     magma: "#ff5722",
-    textLight: "#f6ede4",
-    textMuted: "#b8a398",
+    textLight: "#eef6ff",
+    textMuted: "#9fb7d3",
   },
 };
 
@@ -121,15 +145,29 @@ const STAR_THRESHOLDS = {
 // 2. DOM REFERENCES & CANVAS CONTEXT
 // ============================================================================
 
-const canvas = document.getElementById("game-canvas");
-const ctx = canvas.getContext("2d");
+const hasDocument = typeof document !== "undefined";
+const canvas = hasDocument ? document.getElementById("game-canvas") : null;
+const ctx = canvas && typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;
 
-const ui = {
+const ui = hasDocument ? {
+  muteBtn: document.getElementById("btn-mute"),
   toggleBtn: document.getElementById("btn-toggle"),
   resetBtn: document.getElementById("btn-reset"),
+  menuOverlay: document.getElementById("main-menu-overlay"),
+  playC1Btn: document.getElementById("btn-play-c1"),
+  playC2Btn: document.getElementById("btn-play-c2"),
+  pauseOverlay: document.getElementById("pause-overlay"),
+  pauseEyebrow: document.getElementById("pause-eyebrow"),
+  resumeBtn: document.getElementById("btn-resume"),
+  pauseRestartBtn: document.getElementById("btn-pause-restart"),
+  pauseMenuBtn: document.getElementById("btn-pause-menu"),
+  victoryMenuBtn: document.getElementById("btn-victory-menu"),
+  loseMenuBtn: document.getElementById("btn-lose-menu"),
   statusText: document.getElementById("status-text"),
   chamberVal: document.getElementById("hud-chamber"),
   chargeVal: document.getElementById("hud-charge"),
+  timeVal: document.getElementById("hud-time"),
+  paceVal: document.getElementById("hud-pace"),
   mirrorsVal: document.getElementById("hud-mirrors"),
   completionOverlay: document.getElementById("level-complete-overlay"),
   completionCard: document.getElementById("completion-card"),
@@ -155,22 +193,38 @@ const ui = {
   loseMessage: document.getElementById("lose-message"),
   loseScore: document.getElementById("lose-score"),
   restartLevelBtn: document.getElementById("btn-restart-level"),
-};
+} : {};
 
 // ============================================================================
 // 3. GAME STATE
 // ============================================================================
 
+const INPUT_BINDINGS = {
+  moveUp: ["ArrowUp", "KeyW"],
+  moveDown: ["ArrowDown", "KeyS"],
+  moveLeft: ["ArrowLeft"],
+  moveRight: ["ArrowRight"],
+  rotateLeft: ["KeyA"],
+  rotateRight: ["KeyD"],
+  interact: ["KeyE"],
+  pause: ["Space", "Escape"],
+  reset: ["KeyR"],
+  mute: ["KeyM"],
+};
+
 const state = {
+  mode: "playing", // "playing" | "paused" | "completed" | "lost"
   level: 1,
   isRunning: true,
   elapsedTime: 0,
   lastFrameTime: 0,
   embers: [],
+  sparks: [],
 
   keys: {
     left: false,  // A key (mirror left)
     right: false, // D key (mirror right)
+    precision: false, // Shift key (fine-aim rotation)
   },
 
   playerKeys: {
@@ -190,6 +244,7 @@ const state = {
     strideTime: 0,
     trailTimer: 0,
     trails: [],
+    interactBufferTimer: 0,
   },
 
   mirror: {
@@ -198,6 +253,8 @@ const state = {
     angle: CONFIG.MIRROR.startAngle,
     isPlayerNear: false,
     isInteracting: false,
+    isAtLimit: false,
+    activationPulse: 0,
   },
 
   collector: {
@@ -211,6 +268,8 @@ const state = {
   beam: {
     endX: CONFIG.MIRROR.x,
     endY: CONFIG.MIRROR.y,
+    railCrossX: CONFIG.MIRROR.x,
+    aimDelta: Infinity,
   },
 
   vents: [],
@@ -230,8 +289,16 @@ const state = {
   isCharged: false,
   levelCompleted: false, // Prevents completion screen from triggering repeatedly
   levelStars: { 1: 0, 2: 0 }, // Independent 1-3 star rating per level
+  bestStars: { 1: 0, 2: 0 },  // Best earned stars preserved across level resets
   hasLost: false,
   loseReason: null, // "vent" | "shadow"
+  effects: {
+    shakeTrauma: 0,
+    shakeTime: 0,
+    fadeAlpha: 0,
+    flashAlpha: 0,
+    flashColor: "#ffd166",
+  },
 };
 
 /**
@@ -240,16 +307,40 @@ const state = {
 function createEmbers(count) {
   const embers = [];
   for (let i = 0; i < count; i++) {
+    const layer = i % 3; // 0 = far, 1 = mid, 2 = near
+    const depthScale = 0.7 + layer * 0.35;
     embers.push({
       x: Math.random() * CONFIG.WIDTH,
       y: Math.random() * CONFIG.HEIGHT,
-      radius: 1.2 + Math.random() * 2.4,
-      speedY: 16 + Math.random() * 28,
+      radius: (1.0 + Math.random() * 1.8) * depthScale,
+      speedY: (14 + Math.random() * 22) * depthScale,
       driftPhase: Math.random() * Math.PI * 2,
-      alpha: 0.25 + Math.random() * 0.65,
+      driftAmp: 8 + layer * 5,
+      alpha: 0.22 + Math.random() * 0.55,
+      layer,
     });
   }
   return embers;
+}
+
+function spawnSparkBurst(x, y, color, count = 8, speed = 110) {
+  for (let i = 0; i < count; i++) {
+    if (state.sparks.length >= CONFIG.MAX_SPARKS) {
+      state.sparks.shift();
+    }
+    const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.5;
+    const spd = speed * (0.45 + Math.random() * 0.75);
+    state.sparks.push({
+      x,
+      y,
+      vx: Math.cos(angle) * spd,
+      vy: Math.sin(angle) * spd,
+      radius: 1.8 + Math.random() * 2.2,
+      life: 0.35 + Math.random() * 0.3,
+      maxLife: 0.65,
+      color,
+    });
+  }
 }
 
 /**
@@ -265,6 +356,8 @@ function createLevelVents(levelNumber) {
     cycleTime: ventDef.phaseOffset,
     isActive: false,
     isWarning: false,
+    phaseProgress: 0,
+    remainingTime: CONFIG.VENT.inactiveDuration,
     plumePhase: Math.random() * Math.PI * 2,
   }));
 }
@@ -277,11 +370,21 @@ function createLevelVents(levelNumber) {
  * Keeps the canvas sharp on high-DPI laptop screens while preserving the
  * logical 1280x720 coordinate system for all drawing and gameplay math.
  */
+const bgCache = {
+  canvas: null,
+  level: null,
+};
+
+function invalidateStaticBgCache() {
+  bgCache.level = null;
+}
+
 function resizeCanvas() {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   canvas.width = CONFIG.WIDTH * dpr;
   canvas.height = CONFIG.HEIGHT * dpr;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  invalidateStaticBgCache();
 }
 
 // ============================================================================
@@ -312,10 +415,10 @@ function getReflectedDirection(mirrorAngle) {
 
   // Standard reflection formula: R = I - 2 * (I · N) * N
   const dot = incoming.x * nx + incoming.y * ny;
-  return {
-    x: incoming.x - 2 * dot * nx,
-    y: incoming.y - 2 * dot * ny,
-  };
+  return normalize(
+    incoming.x - 2 * dot * nx,
+    incoming.y - 2 * dot * ny
+  );
 }
 
 /**
@@ -358,7 +461,17 @@ function getCanvasExitDistance(ox, oy, dx, dy) {
  * Updates the reflected sunlight ray and checks if it strikes the collector.
  */
 function updateBeamAndHit() {
+  const wasIlluminated = state.collector.isIlluminated;
   const dir = getReflectedDirection(state.mirror.angle);
+  if (dir.y < -0.0001) {
+    const tRail = (CONFIG.COLLECTOR.y - state.mirror.y) / dir.y;
+    state.beam.railCrossX = state.mirror.x + dir.x * tRail;
+    state.beam.aimDelta = state.beam.railCrossX - state.collector.x;
+  } else {
+    state.beam.railCrossX = state.mirror.x;
+    state.beam.aimDelta = Infinity;
+  }
+
   const hitDist = intersectRayCircle(
     state.mirror.x,
     state.mirror.y,
@@ -376,6 +489,10 @@ function updateBeamAndHit() {
     state.collector.hitPoint = { x: hitX, y: hitY };
     state.beam.endX = hitX;
     state.beam.endY = hitY;
+    if (!wasIlluminated && state.isRunning) {
+      spawnSparkBurst(hitX, hitY, "#ffd166", 10, 130);
+      playSfx("lock");
+    }
   } else {
     state.collector.isIlluminated = false;
     state.collector.hitPoint = null;
@@ -411,19 +528,39 @@ function updateMirrorProximity() {
     state.keys.left = false;
     state.keys.right = false;
   }
+
+  // Consume buffered interact press as soon as the player enters range
+  if (state.player.interactBufferTimer > 0) {
+    if (state.mirror.isPlayerNear && !state.mirror.isInteracting) {
+      state.mirror.isInteracting = true;
+      state.mirror.activationPulse = 1;
+      spawnSparkBurst(state.mirror.x, state.mirror.y, "#00f0ff", 10, 95);
+      playSfx("engage");
+      state.player.interactBufferTimer = 0;
+    }
+  }
 }
 
 /**
  * Cycles basalt vents between inactive (safe) and active (dangerous) states.
  */
 function updateVents(dt) {
-  const totalCycle = CONFIG.VENT.inactiveDuration + CONFIG.VENT.activeDuration;
-  const warningStart = CONFIG.VENT.inactiveDuration - CONFIG.VENT.warningDuration;
+  const { inactiveDuration, warningDuration, activeDuration } = CONFIG.VENT;
+  const totalCycle = inactiveDuration + activeDuration;
+  const warningStart = inactiveDuration - warningDuration;
 
   for (const vent of state.vents) {
     vent.cycleTime = (vent.cycleTime + dt) % totalCycle;
-    vent.isActive = vent.cycleTime >= CONFIG.VENT.inactiveDuration;
+    vent.isActive = vent.cycleTime >= inactiveDuration;
     vent.isWarning = !vent.isActive && vent.cycleTime >= warningStart;
+    if (vent.isActive) {
+      const elapsedInActive = vent.cycleTime - inactiveDuration;
+      vent.phaseProgress = Math.max(0, Math.min(1, 1 - elapsedInActive / activeDuration));
+      vent.remainingTime = Math.max(0, activeDuration - elapsedInActive);
+    } else {
+      vent.phaseProgress = Math.max(0, Math.min(1, vent.cycleTime / inactiveDuration));
+      vent.remainingTime = Math.max(0, inactiveDuration - vent.cycleTime);
+    }
   }
 }
 
@@ -514,6 +651,8 @@ function updateShadow(dt) {
 function checkShadowCollision() {
   const s = state.shadow;
   if (!s.enabled || !s.isActive) return false;
+  // Brief 0.25s materialization grace so the shadow is visible before its hitbox engages
+  if (state.elapsedTime < CONFIG.SHADOW.delaySeconds + 0.25) return false;
 
   const distance = Math.hypot(state.player.x - s.x, state.player.y - s.y);
   return distance <= CONFIG.PLAYER.hitRadius + CONFIG.SHADOW.hitRadius;
@@ -534,7 +673,7 @@ function getShadowProximityInfo() {
   const distance = Math.hypot(dx, dy);
   const angle = distance > 0.0001 ? Math.atan2(dy, dx) : 0;
 
-  const warnMax = 220;
+  const warnMax = CONFIG.SHADOW.warnMaxDistance;
   const catchRadius = CONFIG.PLAYER.hitRadius + CONFIG.SHADOW.hitRadius;
   const span = Math.max(1, warnMax - catchRadius);
   const danger = distance <= warnMax
@@ -542,15 +681,78 @@ function getShadowProximityInfo() {
     : 0;
 
   let stage = "safe";
-  if (distance <= 80) {
+  if (distance <= CONFIG.SHADOW.criticalDistance) {
     stage = "critical";
-  } else if (distance <= 140) {
+  } else if (distance <= CONFIG.SHADOW.approachingDistance) {
     stage = "approaching";
   } else if (distance <= warnMax) {
     stage = "caution";
   }
 
   return { active: true, stage, distance, danger, angle };
+}
+
+function updateMirrorRotation(dt) {
+  if (state.mirror.activationPulse > 0) {
+    state.mirror.activationPulse = Math.max(0, state.mirror.activationPulse - dt * 2.6);
+  }
+  if (!state.mirror.isInteracting) {
+    state.mirror.isAtLimit = false;
+    return;
+  }
+
+  let rotateInput = 0;
+  if (state.keys.left) rotateInput -= 1;
+  if (state.keys.right) rotateInput += 1;
+
+  if (rotateInput !== 0) {
+    const speedMult = state.keys.precision ? CONFIG.MIRROR.precisionMultiplier : 1;
+    const rawAngle = state.mirror.angle + rotateInput * CONFIG.MIRROR.rotateSpeed * speedMult * dt;
+    const clampedAngle = Math.max(
+      CONFIG.MIRROR.minAngle,
+      Math.min(CONFIG.MIRROR.maxAngle, rawAngle)
+    );
+    state.mirror.isAtLimit = rawAngle !== clampedAngle;
+    state.mirror.angle = clampedAngle;
+  } else {
+    state.mirror.isAtLimit = false;
+  }
+}
+
+function updateCollector(dt, levelCfg) {
+  state.collector.x += state.collector.direction * levelCfg.collectorSpeed * dt;
+  if (state.collector.x >= CONFIG.COLLECTOR.endX) {
+    state.collector.x = CONFIG.COLLECTOR.endX;
+    state.collector.direction = -1;
+  } else if (state.collector.x <= CONFIG.COLLECTOR.startX) {
+    state.collector.x = CONFIG.COLLECTOR.startX;
+    state.collector.direction = 1;
+  }
+}
+
+function updateEmbers(dt) {
+  for (const ember of state.embers) {
+    ember.y -= ember.speedY * dt;
+    ember.x += Math.sin(state.elapsedTime * 1.5 + ember.driftPhase) * (ember.driftAmp || 12) * dt;
+
+    if (ember.y < -10) {
+      ember.y = CONFIG.HEIGHT + 10;
+      ember.x = Math.random() * CONFIG.WIDTH;
+    }
+  }
+
+  for (let i = state.sparks.length - 1; i >= 0; i--) {
+    const sp = state.sparks[i];
+    sp.x += sp.vx * dt;
+    sp.y += sp.vy * dt;
+    sp.vx *= 0.94;
+    sp.vy *= 0.94;
+    sp.life -= dt;
+    if (sp.life <= 0) {
+      state.sparks[i] = state.sparks[state.sparks.length - 1];
+      state.sparks.pop();
+    }
+  }
 }
 
 /**
@@ -585,29 +787,10 @@ function update(dt) {
   }
 
   // 3. Rotate mirror left (A) or right (D) ONLY while actively interacting within the disengage radius
-  if (state.mirror.isInteracting) {
-    let rotateInput = 0;
-    if (state.keys.left) rotateInput -= 1;
-    if (state.keys.right) rotateInput += 1;
-
-    if (rotateInput !== 0) {
-      state.mirror.angle += rotateInput * CONFIG.MIRROR.rotateSpeed * dt;
-      state.mirror.angle = Math.max(
-        CONFIG.MIRROR.minAngle,
-        Math.min(CONFIG.MIRROR.maxAngle, state.mirror.angle)
-      );
-    }
-  }
+  updateMirrorRotation(dt);
 
   // 4. Move the collector back and forth along its defined path
-  state.collector.x += state.collector.direction * levelCfg.collectorSpeed * dt;
-  if (state.collector.x >= CONFIG.COLLECTOR.endX) {
-    state.collector.x = CONFIG.COLLECTOR.endX;
-    state.collector.direction = -1;
-  } else if (state.collector.x <= CONFIG.COLLECTOR.startX) {
-    state.collector.x = CONFIG.COLLECTOR.startX;
-    state.collector.direction = 1;
-  }
+  updateCollector(dt, levelCfg);
 
   // 5. Recalculate beam reflection & collector illumination
   updateBeamAndHit();
@@ -625,15 +808,7 @@ function update(dt) {
   }
 
   // 7. Animate ambient rising volcanic embers
-  for (const ember of state.embers) {
-    ember.y -= ember.speedY * dt;
-    ember.x += Math.sin(state.elapsedTime * 1.5 + ember.driftPhase) * 12 * dt;
-
-    if (ember.y < -10) {
-      ember.y = CONFIG.HEIGHT + 10;
-      ember.x = Math.random() * CONFIG.WIDTH;
-    }
-  }
+  updateEmbers(dt);
 
   syncUI();
 }
@@ -643,11 +818,15 @@ function update(dt) {
  */
 function updatePlayer(dt) {
   const p = state.player;
+  if (p.interactBufferTimer > 0) {
+    p.interactBufferTimer = Math.max(0, p.interactBufferTimer - dt);
+  }
+
   let moveX = 0;
   let moveY = 0;
 
-  if (state.playerKeys.left) moveX -= 1;
-  if (state.playerKeys.right) moveX += 1;
+  if (state.playerKeys.left || (!state.mirror.isInteracting && state.keys.left)) moveX -= 1;
+  if (state.playerKeys.right || (!state.mirror.isInteracting && state.keys.right)) moveX += 1;
   if (state.playerKeys.up) moveY -= 1;
   if (state.playerKeys.down) moveY += 1;
 
@@ -699,11 +878,14 @@ function updatePlayer(dt) {
 
   // Update stride animation and ember trail sparks when moving
   const speed = Math.hypot(p.vx, p.vy);
-  if (speed > 18) {
-    p.strideTime += dt * (speed / 35);
+  if (speed > CONFIG.PLAYER.moveThreshold) {
+    p.strideTime += dt * (speed / CONFIG.PLAYER.strideDivisor);
     p.trailTimer += dt;
-    if (p.trailTimer >= 0.055) {
+    if (p.trailTimer >= CONFIG.PLAYER.trailInterval) {
       p.trailTimer = 0;
+      if (p.trails.length >= 32) {
+        p.trails.shift();
+      }
       p.trails.push({
         x: p.x + (Math.random() - 0.5) * 10,
         y: p.y + 18 + (Math.random() - 0.5) * 4,
@@ -713,23 +895,81 @@ function updatePlayer(dt) {
     }
   }
 
-  for (let i = p.trails.length - 1; i >= 0; i--) {
+  let writeIdx = 0;
+  for (let i = 0; i < p.trails.length; i++) {
     const spark = p.trails[i];
-    spark.alpha -= dt * 1.9;
-    spark.y -= dt * 14;
-    if (spark.alpha <= 0) {
-      p.trails.splice(i, 1);
+    spark.alpha -= dt * CONFIG.PLAYER.trailFadeRate;
+    spark.y -= dt * CONFIG.PLAYER.trailRiseSpeed;
+    if (spark.alpha > 0) {
+      p.trails[writeIdx++] = spark;
     }
   }
+  p.trails.length = writeIdx;
 }
 
 // ============================================================================
 // 7. RENDERING PIPELINE
 // ============================================================================
 
+function addScreenShake(trauma) {
+  if (typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    return;
+  }
+  state.effects.shakeTrauma = Math.min(1, state.effects.shakeTrauma + trauma);
+}
+
+function updateEffects(dt) {
+  const fx = state.effects;
+  if (fx.shakeTrauma > 0) {
+    fx.shakeTrauma = Math.max(0, fx.shakeTrauma - dt * 1.8);
+    fx.shakeTime += dt * 32;
+  }
+  if (fx.fadeAlpha > 0) {
+    fx.fadeAlpha = Math.max(0, fx.fadeAlpha - dt * 2.4);
+  }
+  if (fx.flashAlpha > 0) {
+    fx.flashAlpha = Math.max(0, fx.flashAlpha - dt * 2.8);
+  }
+}
+
+function ensureStaticBgCache() {
+  if (!hasDocument) return null;
+  if (bgCache.canvas && bgCache.level === state.level) {
+    return bgCache.canvas;
+  }
+
+  if (!bgCache.canvas) {
+    bgCache.canvas = document.createElement("canvas");
+    bgCache.canvas.width = CONFIG.WIDTH;
+    bgCache.canvas.height = CONFIG.HEIGHT;
+  }
+  const cacheCtx = bgCache.canvas.getContext("2d");
+  if (!cacheCtx) return null;
+
+  drawBackground(cacheCtx);
+  drawChamberGrid(cacheCtx);
+  bgCache.level = state.level;
+  return bgCache.canvas;
+}
+
 function render() {
-  drawBackground();
-  drawChamberGrid();
+  const fx = state.effects;
+  const shake = fx.shakeTrauma * fx.shakeTrauma;
+  const offsetX = shake > 0 ? Math.sin(fx.shakeTime * 1.7) * 10 * shake : 0;
+  const offsetY = shake > 0 ? Math.cos(fx.shakeTime * 2.3) * 7 * shake : 0;
+
+  ctx.save();
+  if (shake > 0) {
+    ctx.translate(offsetX, offsetY);
+  }
+
+  const cachedBg = ensureStaticBgCache();
+  if (cachedBg) {
+    ctx.drawImage(cachedBg, 0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
+  } else {
+    drawBackground(ctx);
+    drawChamberGrid(ctx);
+  }
   drawVolcanicSilhouette();
   drawBasaltVents();
   drawCollectorTrack();
@@ -741,36 +981,54 @@ function render() {
   drawPlayer();
   drawEmbers();
   drawIlluminationProgress();
+
+  ctx.restore();
+
+  if (fx.flashAlpha > 0) {
+    ctx.save();
+    ctx.globalAlpha = fx.flashAlpha;
+    ctx.fillStyle = fx.flashColor;
+    ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
+    ctx.restore();
+  }
+
+  if (fx.fadeAlpha > 0) {
+    ctx.save();
+    ctx.globalAlpha = fx.fadeAlpha;
+    ctx.fillStyle = "#050814";
+    ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
+    ctx.restore();
+  }
 }
 
-function drawBackground() {
+function drawBackground(targetCtx = ctx) {
   // Deep midnight-navy to dark-slate cyber-facility sky gradient
-  const skyGrad = ctx.createLinearGradient(0, 0, 0, CONFIG.HEIGHT);
+  const skyGrad = targetCtx.createLinearGradient(0, 0, 0, CONFIG.HEIGHT);
   skyGrad.addColorStop(0, "#050814");
   skyGrad.addColorStop(0.48, "#0a1124");
   skyGrad.addColorStop(0.82, "#11162a");
   skyGrad.addColorStop(1, "#1c1220");
-  ctx.fillStyle = skyGrad;
-  ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
+  targetCtx.fillStyle = skyGrad;
+  targetCtx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
 
   // Cool neon cyan ambient wash around upper-left solar intake & upper facility ceiling
-  const cyanAmbient = ctx.createRadialGradient(200, 90, 20, 240, 120, 520);
+  const cyanAmbient = targetCtx.createRadialGradient(200, 90, 20, 240, 120, 520);
   cyanAmbient.addColorStop(0, "rgba(0, 240, 255, 0.10)");
   cyanAmbient.addColorStop(0.55, "rgba(14, 165, 233, 0.04)");
   cyanAmbient.addColorStop(1, "rgba(0, 240, 255, 0)");
-  ctx.fillStyle = cyanAmbient;
-  ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
+  targetCtx.fillStyle = cyanAmbient;
+  targetCtx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
 
   // Subtle electric-purple atmospheric depth wash in upper-right sector
-  const purpleAmbient = ctx.createRadialGradient(1060, 150, 20, 1020, 180, 480);
+  const purpleAmbient = targetCtx.createRadialGradient(1060, 150, 20, 1020, 180, 480);
   purpleAmbient.addColorStop(0, "rgba(192, 38, 211, 0.11)");
   purpleAmbient.addColorStop(0.6, "rgba(126, 34, 206, 0.04)");
   purpleAmbient.addColorStop(1, "rgba(126, 34, 206, 0)");
-  ctx.fillStyle = purpleAmbient;
-  ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
+  targetCtx.fillStyle = purpleAmbient;
+  targetCtx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
 
   // Warm lava-orange caldera underglow rising from the lower volcanic trench
-  const magmaGlow = ctx.createRadialGradient(
+  const magmaGlow = targetCtx.createRadialGradient(
     CONFIG.WIDTH * 0.5,
     CONFIG.HEIGHT * 1.02,
     50,
@@ -781,11 +1039,11 @@ function drawBackground() {
   magmaGlow.addColorStop(0, "rgba(255, 87, 34, 0.30)");
   magmaGlow.addColorStop(0.45, "rgba(255, 152, 0, 0.11)");
   magmaGlow.addColorStop(1, "rgba(255, 87, 34, 0)");
-  ctx.fillStyle = magmaGlow;
-  ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
+  targetCtx.fillStyle = magmaGlow;
+  targetCtx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
 
   // Subtle radial edge vignette for depth & focus
-  const vignette = ctx.createRadialGradient(
+  const vignette = targetCtx.createRadialGradient(
     CONFIG.WIDTH * 0.5,
     CONFIG.HEIGHT * 0.5,
     CONFIG.WIDTH * 0.28,
@@ -795,60 +1053,60 @@ function drawBackground() {
   );
   vignette.addColorStop(0, "rgba(0, 0, 0, 0)");
   vignette.addColorStop(1, "rgba(3, 5, 12, 0.52)");
-  ctx.fillStyle = vignette;
-  ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
+  targetCtx.fillStyle = vignette;
+  targetCtx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
 }
 
-function drawChamberGrid() {
+function drawChamberGrid(targetCtx = ctx) {
   const spacing = 64;
-  ctx.save();
+  targetCtx.save();
 
   // Minor 64px cyan holographic grid lines
-  ctx.strokeStyle = "rgba(0, 240, 255, 0.045)";
-  ctx.lineWidth = 1;
+  targetCtx.strokeStyle = "rgba(0, 240, 255, 0.045)";
+  targetCtx.lineWidth = 1;
   for (let x = spacing; x < CONFIG.WIDTH; x += spacing) {
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, CONFIG.HEIGHT);
-    ctx.stroke();
+    targetCtx.beginPath();
+    targetCtx.moveTo(x, 0);
+    targetCtx.lineTo(x, CONFIG.HEIGHT);
+    targetCtx.stroke();
   }
   for (let y = spacing; y < CONFIG.HEIGHT; y += spacing) {
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(CONFIG.WIDTH, y);
-    ctx.stroke();
+    targetCtx.beginPath();
+    targetCtx.moveTo(0, y);
+    targetCtx.lineTo(CONFIG.WIDTH, y);
+    targetCtx.stroke();
   }
 
   // Major 128px calibration grid lines & "+" intersection crosshairs
-  ctx.strokeStyle = "rgba(0, 240, 255, 0.085)";
+  targetCtx.strokeStyle = "rgba(0, 240, 255, 0.085)";
   for (let x = spacing * 2; x < CONFIG.WIDTH; x += spacing * 2) {
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, CONFIG.HEIGHT);
-    ctx.stroke();
+    targetCtx.beginPath();
+    targetCtx.moveTo(x, 0);
+    targetCtx.lineTo(x, CONFIG.HEIGHT);
+    targetCtx.stroke();
   }
   for (let y = spacing * 2; y < CONFIG.HEIGHT; y += spacing * 2) {
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(CONFIG.WIDTH, y);
-    ctx.stroke();
+    targetCtx.beginPath();
+    targetCtx.moveTo(0, y);
+    targetCtx.lineTo(CONFIG.WIDTH, y);
+    targetCtx.stroke();
   }
 
-  ctx.strokeStyle = "rgba(0, 240, 255, 0.22)";
+  targetCtx.strokeStyle = "rgba(0, 240, 255, 0.22)";
   for (let x = spacing * 2; x < CONFIG.WIDTH; x += spacing * 2) {
     for (let y = spacing * 2; y < CONFIG.HEIGHT; y += spacing * 2) {
-      ctx.beginPath();
-      ctx.moveTo(x - 4, y);
-      ctx.lineTo(x + 4, y);
-      ctx.moveTo(x, y - 4);
-      ctx.lineTo(x, y + 4);
-      ctx.stroke();
+      targetCtx.beginPath();
+      targetCtx.moveTo(x - 4, y);
+      targetCtx.lineTo(x + 4, y);
+      targetCtx.moveTo(x, y - 4);
+      targetCtx.lineTo(x, y + 4);
+      targetCtx.stroke();
     }
   }
 
   // Perimeter calibration frame ticks & corner L-brackets
-  ctx.strokeStyle = "rgba(0, 240, 255, 0.18)";
-  ctx.lineWidth = 1.5;
+  targetCtx.strokeStyle = "rgba(0, 240, 255, 0.18)";
+  targetCtx.lineWidth = 1.5;
   const inset = 18;
   const bracket = 22;
   const corners = [
@@ -858,20 +1116,20 @@ function drawChamberGrid() {
     [CONFIG.WIDTH - inset, CONFIG.HEIGHT - inset, -1, -1],
   ];
   for (const [cx, cy, sx, sy] of corners) {
-    ctx.beginPath();
-    ctx.moveTo(cx + sx * bracket, cy);
-    ctx.lineTo(cx, cy);
-    ctx.lineTo(cx, cy + sy * bracket);
-    ctx.stroke();
+    targetCtx.beginPath();
+    targetCtx.moveTo(cx + sx * bracket, cy);
+    targetCtx.lineTo(cx, cy);
+    targetCtx.lineTo(cx, cy + sy * bracket);
+    targetCtx.stroke();
   }
 
   // Subtle sector telemetry label in lower-left calibration corner
-  ctx.fillStyle = "rgba(0, 240, 255, 0.28)";
-  ctx.font = '600 10px "Segoe UI", system-ui, sans-serif';
-  ctx.textAlign = "left";
-  ctx.fillText(`FACILITY SECTOR G-0701 // CHAMBER 0${state.level}`, 28, CONFIG.HEIGHT - 24);
+  targetCtx.fillStyle = "rgba(0, 240, 255, 0.28)";
+  targetCtx.font = '600 10px "Segoe UI", system-ui, sans-serif';
+  targetCtx.textAlign = "left";
+  targetCtx.fillText(`FACILITY SECTOR G-0701 // CHAMBER 0${state.level}`, 28, CONFIG.HEIGHT - 24);
 
-  ctx.restore();
+  targetCtx.restore();
 }
 
 function drawVolcanicSilhouette() {
@@ -893,6 +1151,35 @@ function drawVolcanicSilhouette() {
   ctx.lineTo(CONFIG.WIDTH, CONFIG.HEIGHT);
   ctx.closePath();
   ctx.fill();
+
+  // 1b. Mid-ground ancient basalt pillars & geothermal arch supports
+  const pillars = [
+    { x: 265, topY: 365, w: 34, h: 195 },
+    { x: 465, topY: 332, w: 40, h: 215 },
+    { x: 760, topY: 342, w: 38, h: 205 },
+    { x: 965, topY: 355, w: 36, h: 195 },
+  ];
+  for (const pil of pillars) {
+    ctx.fillStyle = "#0a1122";
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.14)";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(pil.x - pil.w * 0.5, pil.topY + pil.h);
+    ctx.lineTo(pil.x - pil.w * 0.38, pil.topY);
+    ctx.lineTo(pil.x + pil.w * 0.38, pil.topY);
+    ctx.lineTo(pil.x + pil.w * 0.5, pil.topY + pil.h);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Subtle warm geothermal rune slit down the pillar center
+    ctx.strokeStyle = `rgba(255, 168, 60, ${0.14 + pulse * 0.12})`;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(pil.x, pil.topY + 18);
+    ctx.lineTo(pil.x, pil.topY + 76);
+    ctx.stroke();
+  }
 
   // 2. Futuristic research structures & geothermal cooling towers on the far ridge
   // Left cooling tower silhouette
@@ -1035,6 +1322,33 @@ function drawVolcanicSilhouette() {
     ctx.stroke();
   }
 
+  // 5. Animated molten magma trench along the lower caldera rim
+  const magmaTopY = CONFIG.HEIGHT - 22;
+  const magmaGrad = ctx.createLinearGradient(0, magmaTopY, 0, CONFIG.HEIGHT);
+  magmaGrad.addColorStop(0, "rgba(255, 87, 34, 0.20)");
+  magmaGrad.addColorStop(0.45, "rgba(255, 120, 20, 0.44)");
+  magmaGrad.addColorStop(1, "rgba(255, 196, 70, 0.58)");
+  ctx.fillStyle = magmaGrad;
+  ctx.beginPath();
+  ctx.moveTo(0, CONFIG.HEIGHT);
+  for (let x = 0; x <= CONFIG.WIDTH; x += 64) {
+    const wave = Math.sin(x * 0.014 + state.elapsedTime * 2.1) * 4;
+    ctx.lineTo(x, magmaTopY + wave);
+  }
+  ctx.lineTo(CONFIG.WIDTH, CONFIG.HEIGHT);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.strokeStyle = `rgba(255, 209, 102, ${(0.35 + 0.25 * crackPulse).toFixed(3)})`;
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  for (let x = 0; x <= CONFIG.WIDTH; x += 64) {
+    const wave = Math.sin(x * 0.014 + state.elapsedTime * 2.1) * 4;
+    if (x === 0) ctx.moveTo(x, magmaTopY + wave);
+    else ctx.lineTo(x, magmaTopY + wave);
+  }
+  ctx.stroke();
+
   ctx.restore();
 }
 
@@ -1124,6 +1438,25 @@ function drawBasaltVents() {
       }
     }
 
+    // Radial cycle countdown ring around vent perimeter
+    if (vent.phaseProgress > 0) {
+      ctx.strokeStyle = isActive
+        ? "rgba(255, 112, 67, 0.85)"
+        : isWarning
+          ? `rgba(255, 209, 102, ${(0.6 + pulse * 0.35).toFixed(3)})`
+          : "rgba(56, 189, 248, 0.36)";
+      ctx.lineWidth = isActive || isWarning ? 2.5 : 1.6;
+      ctx.beginPath();
+      ctx.arc(
+        x,
+        y,
+        radius + 6,
+        -Math.PI / 2,
+        -Math.PI / 2 + Math.PI * 2 * vent.phaseProgress
+      );
+      ctx.stroke();
+    }
+
     // Crisp state label below vent
     ctx.textAlign = "center";
     ctx.font = '600 11px "Segoe UI", system-ui, sans-serif';
@@ -1132,10 +1465,11 @@ function drawBasaltVents() {
       : isWarning
         ? CONFIG.COLORS.gold
         : CONFIG.COLORS.textMuted;
+    const remText = Number.isFinite(vent.remainingTime) ? ` ${vent.remainingTime.toFixed(1)}s` : "";
     ctx.fillText(
-      isActive ? "ACTIVE VENT" : isWarning ? "ERUPTING..." : "SAFE",
+      isActive ? `ACTIVE${remText}` : isWarning ? `ERUPTING${remText}` : `SAFE${remText}`,
       x,
-      y + radius + 15
+      y + radius + 18
     );
 
     ctx.restore();
@@ -1257,6 +1591,19 @@ function drawBeamSegment(x1, y1, x2, y2, isLit) {
   ctx.lineTo(x2, y2);
   ctx.stroke();
 
+  // Flowing photonic energy pulses along the beam
+  const pulseCount = isLit ? 4 : 2;
+  const speed = isLit ? 1.55 : 0.75;
+  for (let i = 0; i < pulseCount; i++) {
+    const t = (state.elapsedTime * speed + i / pulseCount) % 1;
+    const px = x1 + (x2 - x1) * t;
+    const py = y1 + (y2 - y1) * t;
+    ctx.fillStyle = isLit ? "rgba(255, 250, 224, 0.9)" : "rgba(255, 224, 130, 0.65)";
+    ctx.beginPath();
+    ctx.arc(px, py, isLit ? 4.2 : 2.8, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
   ctx.restore();
 }
 
@@ -1278,6 +1625,23 @@ function drawSunlightBeams() {
     state.beam.endY,
     state.collector.isIlluminated
   );
+
+  // Subtle aim-point reticle on the collector rail while operating the mirror
+  if (state.mirror.isInteracting && !state.collector.isIlluminated && Number.isFinite(state.beam.aimDelta)) {
+    const crossX = state.beam.railCrossX;
+    if (crossX >= CONFIG.COLLECTOR.startX - 40 && crossX <= CONFIG.COLLECTOR.endX + 40) {
+      const isClose = Math.abs(state.beam.aimDelta) <= CONFIG.COLLECTOR.radius * 2.1;
+      ctx.save();
+      ctx.strokeStyle = isClose ? "rgba(255, 209, 102, 0.75)" : "rgba(0, 240, 255, 0.42)";
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.arc(crossX, CONFIG.COLLECTOR.y, 12, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+  }
 }
 
 function drawSunSource() {
@@ -1294,6 +1658,21 @@ function drawSunSource() {
   ctx.beginPath();
   ctx.arc(x, y, 64, 0, Math.PI * 2);
   ctx.fill();
+
+  // Rotating ancient solar aperture ring & rays
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(state.elapsedTime * 0.45);
+  ctx.strokeStyle = "rgba(255, 209, 102, 0.42)";
+  ctx.lineWidth = 1.6;
+  for (let i = 0; i < 8; i++) {
+    const a = (i * Math.PI) / 4;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * 20, Math.sin(a) * 20);
+    ctx.lineTo(Math.cos(a) * (30 + pulse * 5), Math.sin(a) * (30 + pulse * 5));
+    ctx.stroke();
+  }
+  ctx.restore();
 
   ctx.fillStyle = CONFIG.COLORS.sunCore;
   ctx.beginPath();
@@ -1351,6 +1730,17 @@ function drawHeliostatMount() {
     ctx.stroke();
   }
   ctx.restore();
+
+  // 1b. Expanding activation pulse ring on mirror engage
+  if (state.mirror.activationPulse > 0) {
+    const p = state.mirror.activationPulse;
+    const burstR = 45 + (1 - p) * 95;
+    ctx.strokeStyle = `rgba(0, 240, 255, ${(p * 0.8).toFixed(3)})`;
+    ctx.lineWidth = 2.5 * p;
+    ctx.beginPath();
+    ctx.arc(x, y, burstR, 0, Math.PI * 2);
+    ctx.stroke();
+  }
 
   // 2. Glowing neon-cyan optical control tether when interaction is active
   if (isInteracting) {
@@ -1483,21 +1873,46 @@ function drawHeliostatMount() {
   ctx.fill();
   ctx.restore();
 
-  // 5. Telemetry label beneath pedestal
+  // 5. Sweep-range arc & telemetry label beneath pedestal
+  if (isInteracting) {
+    const arcR = halfLen + 18;
+    const baseA = -Math.PI / 2;
+    ctx.save();
+    ctx.strokeStyle = state.mirror.isAtLimit
+      ? "rgba(255, 87, 34, 0.75)"
+      : "rgba(0, 240, 255, 0.35)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(x, y, arcR, baseA + CONFIG.MIRROR.minAngle, baseA + CONFIG.MIRROR.maxAngle);
+    ctx.stroke();
+
+    // Current mirror normal tick on sweep arc
+    const needleA = baseA + angle;
+    ctx.strokeStyle = state.keys.precision ? "#67e8f9" : "#ffd166";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(x + Math.cos(needleA) * (arcR - 5), y + Math.sin(needleA) * (arcR - 5));
+    ctx.lineTo(x + Math.cos(needleA) * (arcR + 5), y + Math.sin(needleA) * (arcR + 5));
+    ctx.stroke();
+    ctx.restore();
+  }
+
   ctx.fillStyle = isInteracting ? "#ffd166" : "#9fb7d3";
   ctx.font = '600 12px "Cascadia Mono", "Consolas", "Segoe UI", monospace';
   ctx.textAlign = "center";
   const deg = Math.round((angle * 180) / Math.PI);
+  const fineTag = isInteracting && state.keys.precision ? " • FINE" : "";
+  const limitTag = isInteracting && state.mirror.isAtLimit ? " [LIMIT]" : "";
   const label = isInteracting
-    ? `HELIOSTAT ACTIVE (${deg >= 0 ? "+" : ""}${deg}°) • A / D`
+    ? `HELIOSTAT ACTIVE (${deg >= 0 ? "+" : ""}${deg}°${fineTag}${limitTag})`
     : `HELIOSTAT MOUNT (${deg >= 0 ? "+" : ""}${deg}°)`;
   ctx.fillText(label, x, y + 90);
 
   // 6. Floating cyberpunk interaction prompt pill
   if (isInteracting || isPlayerNear) {
     const promptText = isInteracting
-      ? "ACTIVE  •  A / D: Rotate  •  E: Exit"
-      : "E – Interact";
+      ? "ACTIVE • A/D: Rotate • Shift: Fine • E: Exit"
+      : "E / Click – Interact";
     ctx.font = '600 13px "Segoe UI", system-ui, sans-serif';
     const textWidth = ctx.measureText(promptText).width;
     const pillW = textWidth + 30;
@@ -1611,6 +2026,23 @@ function drawCollector() {
   ctx.arc(x, y, r - 9, 0, Math.PI * 2);
   ctx.fill();
 
+  // 5b. Radial illumination charge arc around collector core
+  if (state.illumination > 0) {
+    const chargeRatio = Math.min(1, state.illumination / 100);
+    ctx.strokeStyle = isIlluminated ? "#fff4cc" : "#ffd166";
+    ctx.lineWidth = 3.2;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.arc(
+      x,
+      y,
+      r - 3,
+      -Math.PI / 2,
+      -Math.PI / 2 + Math.PI * 2 * chargeRatio
+    );
+    ctx.stroke();
+  }
+
   // 6. Impact flare where the sunlight beam strikes the collector
   if (isIlluminated && hitPoint) {
     const flareR = 7 + pulse * 3.5;
@@ -1630,8 +2062,9 @@ function drawCollector() {
   ctx.textAlign = "center";
   ctx.font = '700 12px "Segoe UI", system-ui, sans-serif';
   ctx.fillStyle = isIlluminated ? "#ffd166" : "#9fb7d3";
+  const levelCfg = LEVELS[state.level] || LEVELS[1];
   ctx.fillText(
-    isIlluminated ? "RECEIVING SUNLIGHT!" : "SOLAR COLLECTOR",
+    isIlluminated ? `LOCKED • +${levelCfg.chargeRate}%/s` : "SOLAR COLLECTOR",
     x,
     y - r - 16
   );
@@ -1805,6 +2238,21 @@ function drawShadowHazard() {
 
     ctx.restore();
     return;
+  }
+
+  // 0. Subtle dotted path preview showing where the shadow echo will travel next
+  if (s.history.length > 4) {
+    ctx.strokeStyle = "rgba(217, 70, 239, 0.22)";
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([4, 8]);
+    ctx.beginPath();
+    ctx.moveTo(s.x, s.y);
+    const step = Math.max(1, Math.floor(s.history.length / 18));
+    for (let i = 1; i < s.history.length; i += step) {
+      ctx.lineTo(s.history[i].x, s.history[i].y);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
   }
 
   // 1. Fading cyberpunk purple neon afterimage trail behind the shadow
@@ -2040,14 +2488,23 @@ function drawEmbers() {
     ctx.arc(ember.x, ember.y, ember.radius * 0.9, 0, Math.PI * 2);
     ctx.fill();
   }
+
+  for (const sp of state.sparks) {
+    const alpha = Math.max(0, Math.min(1, sp.life / sp.maxLife));
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = sp.color;
+    ctx.beginPath();
+    ctx.arc(sp.x, sp.y, sp.radius * (0.5 + 0.5 * alpha), 0, Math.PI * 2);
+    ctx.fill();
+  }
   ctx.restore();
 }
 
 function drawIlluminationProgress() {
-  const barWidth = 360;
-  const barHeight = 16;
-  const barX = CONFIG.WIDTH - barWidth - 36;
-  const barY = 32;
+  const barWidth = CONFIG.HUD.barWidth;
+  const barHeight = CONFIG.HUD.barHeight;
+  const barX = CONFIG.WIDTH - barWidth - CONFIG.HUD.marginRight;
+  const barY = CONFIG.HUD.topY;
   const ratio = state.illumination / 100;
   const isLit = state.collector.isIlluminated;
   const panelX = barX - 18;
@@ -2179,6 +2636,7 @@ function drawIlluminationProgress() {
 function clearAllInputs() {
   state.keys.left = false;
   state.keys.right = false;
+  state.keys.precision = false;
   state.playerKeys.up = false;
   state.playerKeys.down = false;
   state.playerKeys.left = false;
@@ -2193,6 +2651,14 @@ function formatCompletionDuration(seconds) {
   const mins = Math.floor(safeSeconds / 60);
   const rem = (safeSeconds % 60).toFixed(1).padStart(4, "0");
   return `${mins}m ${rem}s`;
+}
+
+function getCurrentProjectedStars(levelNumber, elapsedTime) {
+  const thresholds = STAR_THRESHOLDS[levelNumber] || STAR_THRESHOLDS[1];
+  const safeTime = Math.max(0, Number.isFinite(elapsedTime) ? elapsedTime : 0);
+  if (safeTime <= thresholds.threeStarMaxTime) return 3;
+  if (safeTime <= thresholds.twoStarMaxTime) return 2;
+  return 1;
 }
 
 /**
@@ -2234,11 +2700,15 @@ function completeCurrentLevel() {
   // Guard ensures the completion screen never triggers repeatedly
   if (state.levelCompleted || state.hasLost) return;
 
+  state.mode = "completed";
   state.levelCompleted = true;
   state.isCharged = true;
   state.illumination = 100;
   state.isRunning = false;
   state.mirror.isInteracting = false;
+  state.effects.flashColor = "#ffd166";
+  state.effects.flashAlpha = 0.28;
+  addScreenShake(0.35);
   clearAllInputs();
 
   const levelCfg = LEVELS[state.level] || LEVELS[1];
@@ -2246,6 +2716,7 @@ function completeCurrentLevel() {
   const chargeText = `${Math.round(state.illumination)}%`;
   const earnedStars = calculateLevelStars(state.level, state.elapsedTime, state.illumination);
   state.levelStars[state.level] = earnedStars;
+  state.bestStars[state.level] = Math.max(state.bestStars[state.level] || 0, earnedStars);
 
   ui.completionOverlay.classList.toggle("completion-overlay-final", isFinalLevel);
   ui.completionCard.classList.toggle("completion-card-final", isFinalLevel);
@@ -2277,6 +2748,9 @@ function completeCurrentLevel() {
   ui.completionScore.textContent = chargeText;
   ui.completionOverlay.hidden = false;
   syncUI();
+  if (ui.nextLevelBtn) {
+    ui.nextLevelBtn.focus();
+  }
 
   if (isFinalLevel) {
     ui.completionOverlay.dataset.victoryTrack = "final";
@@ -2287,14 +2761,23 @@ function completeCurrentLevel() {
   }
 }
 
+function isShadowLossCheck(reason) {
+  return reason === "shadow";
+}
+
 function triggerLose(reason) {
   if (state.hasLost || state.levelCompleted) return;
 
   stopFinalVictoryMusic();
+  playSfx("lose");
+  state.mode = "lost";
   state.hasLost = true;
   state.loseReason = reason === "shadow" ? "shadow" : "vent";
   state.isRunning = false;
   state.mirror.isInteracting = false;
+  state.effects.flashColor = isShadowLossCheck(reason) ? "#c026d3" : "#ff5722";
+  state.effects.flashAlpha = 0.34;
+  addScreenShake(0.65);
   clearAllInputs();
 
   const isShadowLoss = state.loseReason === "shadow";
@@ -2320,6 +2803,9 @@ function triggerLose(reason) {
   ui.loseScore.textContent = `${Math.round(state.illumination)}%`;
   ui.loseOverlay.hidden = false;
   syncUI();
+  if (ui.restartLevelBtn) {
+    ui.restartLevelBtn.focus();
+  }
 }
 
 function handleCompletionAction() {
@@ -2330,55 +2816,136 @@ function handleCompletionAction() {
   }
 }
 
+const lastUiSnapshot = {
+  toggleText: "",
+  toggleDisabled: null,
+  isPaused: null,
+  pauseEyebrow: "",
+  statusText: "",
+  chamber: "",
+  charge: "",
+  time: "",
+  pace: "",
+  paceColor: "",
+};
+
 function syncUI() {
+  if (!hasDocument || !ui.toggleBtn) return;
   const levelCfg = LEVELS[state.level] || LEVELS[1];
-  const isModalOpen = state.levelCompleted || state.hasLost;
+  const isMenuOpen = state.mode === "menu";
+  const isModalOpen = isMenuOpen || state.levelCompleted || state.hasLost;
 
-  ui.toggleBtn.textContent = state.isRunning ? "Pause" : "Start";
-  ui.toggleBtn.disabled = isModalOpen;
+  const toggleText = state.isRunning ? "Pause" : "Start";
+  if (lastUiSnapshot.toggleText !== toggleText) {
+    ui.toggleBtn.textContent = toggleText;
+    lastUiSnapshot.toggleText = toggleText;
+  }
+  if (lastUiSnapshot.toggleDisabled !== isModalOpen) {
+    ui.toggleBtn.disabled = isModalOpen;
+    lastUiSnapshot.toggleDisabled = isModalOpen;
+  }
 
-  if (state.hasLost) {
-    ui.statusText.textContent =
+  if (ui.pauseOverlay) {
+    const isPaused = state.mode === "paused";
+    if (lastUiSnapshot.isPaused !== isPaused) {
+      ui.pauseOverlay.hidden = !isPaused;
+      lastUiSnapshot.isPaused = isPaused;
+    }
+    if (isPaused && ui.pauseEyebrow) {
+      const eyebrow = `Sector G-0701 • Chamber ${levelCfg.chamberLabel}`;
+      if (lastUiSnapshot.pauseEyebrow !== eyebrow) {
+        ui.pauseEyebrow.textContent = eyebrow;
+        lastUiSnapshot.pauseEyebrow = eyebrow;
+      }
+    }
+  }
+
+  let nextStatus = "";
+  if (isMenuOpen) {
+    nextStatus = "Select a Chamber to begin the mission";
+  } else if (state.hasLost) {
+    nextStatus =
       state.loseReason === "shadow"
         ? "Caught by your 3-second delayed shadow! Click Restart Level 2 or press R"
         : "Scorched by an active basalt vent! Click Restart Level 2 or press R";
   } else if (state.levelCompleted) {
-    ui.statusText.textContent =
+    nextStatus =
       state.level === 1
         ? "CHAMBER 01 — STABILIZED! Continue to Level 2 or press R to replay"
         : "MISSION COMPLETED! Click Restart Game to play again or press R to replay Chamber 02";
   } else if (!state.isRunning) {
-    ui.statusText.textContent = "Paused — Press Space or Start to resume";
+    nextStatus = "Paused — Press Space or Start to resume";
   } else {
     const shadowProx = getShadowProximityInfo();
     if (shadowProx.stage === "critical") {
-      ui.statusText.textContent = "SHADOW CRITICAL — Move to dodge!";
+      nextStatus = "SHADOW CRITICAL — Move to dodge!";
     } else if (state.collector.isIlluminated) {
-      ui.statusText.textContent = state.mirror.isInteracting
+      nextStatus = state.mirror.isInteracting
         ? "Sunlight Aligned — Charging Collector! (E to exit mirror)"
         : "Sunlight Aligned — Charging Collector!";
     } else if (state.mirror.isInteracting) {
-      ui.statusText.textContent = "Operating Mirror — Use A / D to rotate (Press E to exit)";
+      nextStatus = "Operating Mirror — Use A / D to rotate (Press E to exit)";
     } else if (state.mirror.isPlayerNear) {
-      ui.statusText.textContent = "Near Heliostat Mount — Press E to operate mirror";
+      nextStatus = "Near Heliostat Mount — Press E to operate mirror";
     } else {
-      ui.statusText.textContent =
+      nextStatus =
         state.level === 2
           ? "Level 2: Dodge active vents & your 3s shadow — reach the Heliostat Mount"
           : "Use Arrow keys to approach the Heliostat Mount";
     }
   }
 
-  ui.chamberVal.textContent = levelCfg.chamberLabel;
-  ui.chargeVal.textContent = `${Math.round(state.illumination)}%`;
+  if (lastUiSnapshot.statusText !== nextStatus) {
+    ui.statusText.textContent = nextStatus;
+    lastUiSnapshot.statusText = nextStatus;
+  }
+
+  if (lastUiSnapshot.chamber !== levelCfg.chamberLabel) {
+    ui.chamberVal.textContent = levelCfg.chamberLabel;
+    lastUiSnapshot.chamber = levelCfg.chamberLabel;
+  }
+
+  const chargeText = `${Math.round(state.illumination)}%`;
+  if (lastUiSnapshot.charge !== chargeText) {
+    ui.chargeVal.textContent = chargeText;
+    lastUiSnapshot.charge = chargeText;
+  }
+
+  if (ui.timeVal) {
+    const timeText = formatCompletionDuration(state.elapsedTime);
+    if (lastUiSnapshot.time !== timeText) {
+      ui.timeVal.textContent = timeText;
+      lastUiSnapshot.time = timeText;
+    }
+  }
+  if (ui.paceVal) {
+    const projected = getCurrentProjectedStars(state.level, state.elapsedTime);
+    const paceText = "★".repeat(projected) + "☆".repeat(3 - projected);
+    const paceColor = projected === 3 ? "#ffd166" : projected === 2 ? "#67e8f9" : "#9fb7d3";
+    if (lastUiSnapshot.pace !== paceText) {
+      ui.paceVal.textContent = paceText;
+      lastUiSnapshot.pace = paceText;
+    }
+    if (lastUiSnapshot.paceColor !== paceColor) {
+      ui.paceVal.style.color = paceColor;
+      lastUiSnapshot.paceColor = paceColor;
+    }
+  }
   ui.mirrorsVal.textContent = "1 / 1";
 }
 
 function toggleRunState() {
-  // Keep gameplay paused after level completion or loss
-  if (state.levelCompleted || state.hasLost) return;
+  // Keep gameplay paused on menu, completion, or loss
+  if (state.mode === "menu" || state.levelCompleted || state.hasLost) return;
   state.isRunning = !state.isRunning;
+  state.mode = state.isRunning ? "playing" : "paused";
+  if (!state.isRunning) {
+    clearAllInputs();
+  }
   syncUI();
+  if (!state.isRunning && ui.resumeBtn) {
+    ui.resumeBtn.focus();
+  }
 }
 
 function toggleMirrorInteraction() {
@@ -2391,33 +2958,21 @@ function toggleMirrorInteraction() {
     state.mirror.isInteracting = false;
     state.keys.left = false;
     state.keys.right = false;
+    state.player.interactBufferTimer = 0;
+    playSfx("disengage");
   } else if (state.mirror.isPlayerNear) {
     state.mirror.isInteracting = true;
+    state.mirror.activationPulse = 1;
+    spawnSparkBurst(state.mirror.x, state.mirror.y, "#00f0ff", 10, 95);
+    playSfx("engage");
+    state.player.interactBufferTimer = 0;
+  } else {
+    state.player.interactBufferTimer = CONFIG.PLAYER.interactBufferWindow;
   }
   syncUI();
 }
 
-function startLevel(levelNumber) {
-  stopFinalVictoryMusic();
-
-  state.level = LEVELS[levelNumber] ? levelNumber : 1;
-  state.isRunning = true;
-  state.elapsedTime = 0;
-  state.mirror.angle = CONFIG.MIRROR.startAngle;
-  state.mirror.isInteracting = false;
-  state.collector.x = CONFIG.COLLECTOR.startX;
-  state.collector.direction = 1;
-  state.collector.isIlluminated = false;
-  state.collector.hitPoint = null;
-  state.illumination = 0;
-  state.isCharged = false;
-  state.levelCompleted = false;
-  state.levelStars[state.level] = 0;
-  state.hasLost = false;
-  state.loseReason = null;
-  state.vents = createLevelVents(state.level);
-  state.embers = createEmbers(CONFIG.EMBER_COUNT);
-
+function resetPlayerState() {
   state.player.x = CONFIG.PLAYER.startX;
   state.player.y = CONFIG.PLAYER.startY;
   state.player.vx = 0;
@@ -2427,8 +2982,11 @@ function startLevel(levelNumber) {
   state.player.strideTime = 0;
   state.player.trailTimer = 0;
   state.player.trails = [];
+  state.player.interactBufferTimer = 0;
+}
 
-  state.shadow.enabled = Boolean((LEVELS[state.level] || LEVELS[1]).shadowEnabled);
+function resetShadowState(enabled) {
+  state.shadow.enabled = Boolean(enabled);
   state.shadow.isActive = false;
   state.shadow.x = CONFIG.PLAYER.startX;
   state.shadow.y = CONFIG.PLAYER.startY;
@@ -2440,8 +2998,45 @@ function startLevel(levelNumber) {
   state.shadow.history = state.shadow.enabled
     ? [{ time: 0, x: CONFIG.PLAYER.startX, y: CONFIG.PLAYER.startY, facingX: 0, facingY: -1 }]
     : [];
+}
+
+function startLevel(levelNumber) {
+  stopFinalVictoryMusic();
+
+  state.level = LEVELS[levelNumber] ? levelNumber : 1;
+  state.mode = "playing";
+  state.isRunning = true;
+  state.elapsedTime = 0;
+  state.mirror.angle = CONFIG.MIRROR.startAngle;
+  state.mirror.isInteracting = false;
+  state.mirror.isAtLimit = false;
+  state.mirror.activationPulse = 0;
+  state.collector.x = CONFIG.COLLECTOR.startX;
+  state.collector.direction = 1;
+  state.collector.isIlluminated = false;
+  state.collector.hitPoint = null;
+  state.beam.endX = CONFIG.MIRROR.x;
+  state.beam.endY = CONFIG.MIRROR.y;
+  state.beam.railCrossX = CONFIG.MIRROR.x;
+  state.beam.aimDelta = Infinity;
+  state.illumination = 0;
+  state.isCharged = false;
+  state.levelCompleted = false;
+  state.levelStars[state.level] = 0;
+  state.hasLost = false;
+  state.loseReason = null;
+  state.vents = createLevelVents(state.level);
+  state.embers = createEmbers(CONFIG.EMBER_COUNT);
+  state.sparks = [];
+  state.effects.shakeTrauma = 0;
+  state.effects.flashAlpha = 0;
+  state.effects.fadeAlpha = 0.85;
+
+  resetPlayerState();
+  resetShadowState((LEVELS[state.level] || LEVELS[1]).shadowEnabled);
 
   clearAllInputs();
+  if (ui.menuOverlay) ui.menuOverlay.hidden = true;
   ui.completionOverlay.hidden = true;
   ui.loseOverlay.hidden = true;
   ui.completionStarEls.forEach((starEl) => starEl.classList.remove("is-earned"));
@@ -2452,35 +3047,69 @@ function startLevel(levelNumber) {
   syncUI();
 }
 
+function showMainMenu() {
+  stopFinalVictoryMusic();
+  state.mode = "menu";
+  state.isRunning = false;
+  state.elapsedTime = 0;
+  state.illumination = 0;
+  state.isCharged = false;
+  state.levelCompleted = false;
+  state.hasLost = false;
+  state.mirror.isInteracting = false;
+  state.collector.isIlluminated = false;
+  clearAllInputs();
+  if (ui.pauseOverlay) ui.pauseOverlay.hidden = true;
+  if (ui.completionOverlay) ui.completionOverlay.hidden = true;
+  if (ui.loseOverlay) ui.loseOverlay.hidden = true;
+  if (ui.menuOverlay) {
+    ui.menuOverlay.hidden = false;
+    if (ui.playC1Btn) ui.playC1Btn.focus();
+  }
+  syncUI();
+}
+
 function resetGame() {
+  if (state.mode === "menu") return;
   startLevel(state.level);
 }
 
-function isKey(event, code, lowerChar) {
-  return event.code === code || (event.key && event.key.toLowerCase() === lowerChar);
+function isActionKey(event, action) {
+  const codes = INPUT_BINDINGS[action];
+  if (!codes) return false;
+  if (codes.includes(event.code)) return true;
+  if (event.key && event.key.length === 1) {
+    const keyUpper = `Key${event.key.toUpperCase()}`;
+    return codes.includes(keyUpper);
+  }
+  return false;
 }
 
 function handleKeyChange(event, isPressed) {
   if (state.levelCompleted || state.hasLost) return;
 
+  if (event.key === "Shift" || event.code === "ShiftLeft" || event.code === "ShiftRight") {
+    state.keys.precision = isPressed;
+  }
+
   // A / D control heliostat mirror rotation (active only while interacting near mount)
-  if (isKey(event, "KeyA", "a")) {
+  if (isActionKey(event, "rotateLeft")) {
     state.keys.left = isPressed;
-  } else if (isKey(event, "KeyD", "d")) {
+  } else if (isActionKey(event, "rotateRight")) {
     state.keys.right = isPressed;
   }
 
   // Arrow keys control 2D player movement
-  if (event.code === "ArrowUp") {
+  if (isActionKey(event, "moveUp")) {
     event.preventDefault();
     state.playerKeys.up = isPressed;
-  } else if (event.code === "ArrowDown") {
+  } else if (isActionKey(event, "moveDown")) {
     event.preventDefault();
     state.playerKeys.down = isPressed;
-  } else if (event.code === "ArrowLeft") {
+  } else if (isActionKey(event, "moveLeft")) {
     event.preventDefault();
     state.playerKeys.left = isPressed;
-  } else if (event.code === "ArrowRight") {
+  } else if (isActionKey(event, "moveRight")) {
     event.preventDefault();
     state.playerKeys.right = isPressed;
   }
@@ -2489,11 +3118,75 @@ function handleKeyChange(event, isPressed) {
 function bindEvents() {
   window.addEventListener("resize", resizeCanvas);
 
-  // Clicking the canvas guarantees keyboard focus stays on the game
-  canvas.addEventListener("pointerdown", () => {
+  // Clicking the canvas focuses the game and toggles mirror interaction if clicking the mount
+  canvas.addEventListener("pointerdown", (event) => {
     unlockVictoryAudio();
     canvas.focus();
+
+    if (!state.isRunning || state.levelCompleted || state.hasLost) return;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const canvasX = ((event.clientX - rect.left) / rect.width) * CONFIG.WIDTH;
+    const canvasY = ((event.clientY - rect.top) / rect.height) * CONFIG.HEIGHT;
+    const distToMount = Math.hypot(canvasX - state.mirror.x, canvasY - (state.mirror.y + 10));
+    if (distToMount <= 86 && (state.mirror.isPlayerNear || state.mirror.isInteracting)) {
+      toggleMirrorInteraction();
+    }
   });
+
+  if (ui.playC1Btn) {
+    ui.playC1Btn.addEventListener("click", (event) => {
+      unlockVictoryAudio();
+      startLevel(1);
+      event.currentTarget.blur();
+      canvas.focus();
+    });
+  }
+
+  if (ui.playC2Btn) {
+    ui.playC2Btn.addEventListener("click", (event) => {
+      unlockVictoryAudio();
+      startLevel(2);
+      event.currentTarget.blur();
+      canvas.focus();
+    });
+  }
+
+  if (ui.resumeBtn) {
+    ui.resumeBtn.addEventListener("click", (event) => {
+      unlockVictoryAudio();
+      toggleRunState();
+      event.currentTarget.blur();
+      canvas.focus();
+    });
+  }
+
+  if (ui.pauseRestartBtn) {
+    ui.pauseRestartBtn.addEventListener("click", (event) => {
+      unlockVictoryAudio();
+      resetGame();
+      event.currentTarget.blur();
+      canvas.focus();
+    });
+  }
+
+  if (ui.pauseMenuBtn) {
+    ui.pauseMenuBtn.addEventListener("click", () => showMainMenu());
+  }
+  if (ui.victoryMenuBtn) {
+    ui.victoryMenuBtn.addEventListener("click", () => showMainMenu());
+  }
+  if (ui.loseMenuBtn) {
+    ui.loseMenuBtn.addEventListener("click", () => showMainMenu());
+  }
+
+  if (ui.muteBtn) {
+    ui.muteBtn.addEventListener("click", (event) => {
+      toggleAudioMute();
+      event.currentTarget.blur();
+    });
+  }
 
   ui.toggleBtn.addEventListener("click", (event) => {
     unlockVictoryAudio();
@@ -2523,16 +3216,24 @@ function bindEvents() {
     unlockVictoryAudio();
     handleKeyChange(event, true);
 
-    if (isKey(event, "KeyE", "e")) {
+    if (isActionKey(event, "interact")) {
       event.preventDefault();
       if (!event.repeat) {
         toggleMirrorInteraction();
       }
-    } else if (event.code === "Space") {
+    } else if (isActionKey(event, "pause")) {
       event.preventDefault();
-      toggleRunState();
-    } else if (isKey(event, "KeyR", "r")) {
-      resetGame();
+      if (!event.repeat) {
+        toggleRunState();
+      }
+    } else if (isActionKey(event, "reset")) {
+      if (!event.repeat) {
+        resetGame();
+      }
+    } else if (isActionKey(event, "mute")) {
+      if (!event.repeat) {
+        toggleAudioMute();
+      }
     }
   });
 
@@ -2548,6 +3249,8 @@ function bindEvents() {
 // 8B. FINAL VICTORY AUDIO (WEB AUDIO API — LEVEL 2 COMPLETION ONLY)
 // ============================================================================
 
+const MUTE_STORAGE_KEY = "magma_heliostat_muted";
+
 const VICTORY_MUSIC = {
   masterVolume: 0.24,
   durationSeconds: 7.8,
@@ -2555,6 +3258,7 @@ const VICTORY_MUSIC = {
 
 const victoryAudio = {
   ctx: null,
+  isMuted: false,
   isPlaying: false,
   hasPlayed: false,
   pendingStart: false,
@@ -2563,6 +3267,90 @@ const victoryAudio = {
   activeSources: [],
   endTimerId: null,
 };
+
+function loadMutePreference() {
+  try {
+    return typeof localStorage !== "undefined" && localStorage.getItem(MUTE_STORAGE_KEY) === "1";
+  } catch (_) {
+    return false;
+  }
+}
+
+function syncMuteButton() {
+  if (!ui.muteBtn) return;
+  ui.muteBtn.textContent = victoryAudio.isMuted ? "Sound: Muted" : "Sound: On";
+  ui.muteBtn.setAttribute("aria-pressed", String(victoryAudio.isMuted));
+}
+
+function toggleAudioMute() {
+  victoryAudio.isMuted = !victoryAudio.isMuted;
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(MUTE_STORAGE_KEY, victoryAudio.isMuted ? "1" : "0");
+    }
+  } catch (_) {}
+
+  if (victoryAudio.isMuted) {
+    stopFinalVictoryMusic();
+  } else {
+    unlockVictoryAudio();
+    playSfx("ui");
+  }
+  syncMuteButton();
+}
+
+function playSfx(type) {
+  if (victoryAudio.isMuted || !hasDocument) return;
+  const audioCtx = ensureVictoryAudioContext();
+  if (!audioCtx || audioCtx.state !== "running") return;
+
+  const now = audioCtx.currentTime;
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.connect(gain);
+  gain.connect(audioCtx.destination);
+
+  if (type === "engage") {
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(520, now);
+    osc.frequency.exponentialRampToValueAtTime(880, now + 0.11);
+    gain.gain.setValueAtTime(0.08, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+    osc.start(now);
+    osc.stop(now + 0.15);
+  } else if (type === "disengage") {
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(640, now);
+    osc.frequency.exponentialRampToValueAtTime(380, now + 0.1);
+    gain.gain.setValueAtTime(0.065, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
+    osc.start(now);
+    osc.stop(now + 0.13);
+  } else if (type === "lock") {
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(740, now);
+    osc.frequency.exponentialRampToValueAtTime(1110, now + 0.14);
+    gain.gain.setValueAtTime(0.08, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+    osc.start(now);
+    osc.stop(now + 0.19);
+  } else if (type === "lose") {
+    osc.type = "sawtooth";
+    osc.frequency.setValueAtTime(190, now);
+    osc.frequency.exponentialRampToValueAtTime(68, now + 0.34);
+    gain.gain.setValueAtTime(0.11, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.38);
+    osc.start(now);
+    osc.stop(now + 0.4);
+  } else {
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(620, now);
+    gain.gain.setValueAtTime(0.045, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.05);
+    osc.start(now);
+    osc.stop(now + 0.06);
+  }
+}
 
 function syncVictoryAudioAttributes(status) {
   if (!ui.completionOverlay) return;
@@ -2703,6 +3491,59 @@ function scheduleSynthVoice(audioCtx, dest, opts) {
   victoryAudio.activeSources.push(osc);
 }
 
+function createVictoryMixBus(audioCtx, now, opts) {
+  const {
+    masterVolume,
+    durationSeconds,
+    fadeOutDuration,
+    compressorThreshold,
+    compressorRatio,
+    delayTime,
+    delayFeedbackGain,
+    delayWetGain,
+    delayCutoff,
+  } = opts;
+
+  const songBus = audioCtx.createGain();
+  const compressor = audioCtx.createDynamicsCompressor();
+  compressor.threshold.setValueAtTime(compressorThreshold, now);
+  compressor.knee.setValueAtTime(12, now);
+  compressor.ratio.setValueAtTime(compressorRatio, now);
+  compressor.attack.setValueAtTime(0.005, now);
+  compressor.release.setValueAtTime(0.22, now);
+
+  songBus.gain.setValueAtTime(masterVolume, now);
+  songBus.gain.setValueAtTime(masterVolume, now + durationSeconds - fadeOutDuration);
+  songBus.gain.linearRampToValueAtTime(0.0001, now + durationSeconds);
+
+  songBus.connect(compressor);
+  compressor.connect(audioCtx.destination);
+  victoryAudio.songBus = songBus;
+
+  const delay = audioCtx.createDelay(1.0);
+  const delayFeedback = audioCtx.createGain();
+  const delayWet = audioCtx.createGain();
+  const delayFilter = audioCtx.createBiquadFilter();
+  delay.delayTime.setValueAtTime(delayTime, now);
+  delayFeedback.gain.setValueAtTime(delayFeedbackGain, now);
+  delayWet.gain.setValueAtTime(delayWetGain, now);
+  delayFilter.type = "lowpass";
+  delayFilter.frequency.setValueAtTime(delayCutoff, now);
+
+  delay.connect(delayFilter);
+  delayFilter.connect(delayFeedback);
+  delayFeedback.connect(delay);
+  delayFilter.connect(delayWet);
+  delayWet.connect(songBus);
+
+  const leadBus = audioCtx.createGain();
+  leadBus.gain.setValueAtTime(1.0, now);
+  leadBus.connect(songBus);
+  leadBus.connect(delay);
+
+  return { songBus, leadBus };
+}
+
 function scheduleVictoryTrack(audioCtx) {
   if (victoryAudio.hasPlayed || victoryAudio.isPlaying) return;
 
@@ -2715,44 +3556,17 @@ function scheduleVictoryTrack(audioCtx) {
 
   const now = audioCtx.currentTime + 0.03;
   const totalDur = VICTORY_MUSIC.durationSeconds;
-
-  const songBus = audioCtx.createGain();
-  const compressor = audioCtx.createDynamicsCompressor();
-  compressor.threshold.setValueAtTime(-14, now);
-  compressor.knee.setValueAtTime(12, now);
-  compressor.ratio.setValueAtTime(4, now);
-  compressor.attack.setValueAtTime(0.005, now);
-  compressor.release.setValueAtTime(0.22, now);
-
-  songBus.gain.setValueAtTime(VICTORY_MUSIC.masterVolume, now);
-  songBus.gain.setValueAtTime(VICTORY_MUSIC.masterVolume, now + totalDur - 0.9);
-  songBus.gain.linearRampToValueAtTime(0.0001, now + totalDur);
-
-  songBus.connect(compressor);
-  compressor.connect(audioCtx.destination);
-  victoryAudio.songBus = songBus;
-
-  // Lightweight sci-fi delay shimmer bus for crystalline lead & chimes
-  const delay = audioCtx.createDelay(1.0);
-  const delayFeedback = audioCtx.createGain();
-  const delayWet = audioCtx.createGain();
-  const delayFilter = audioCtx.createBiquadFilter();
-  delay.delayTime.setValueAtTime(0.22, now);
-  delayFeedback.gain.setValueAtTime(0.24, now);
-  delayWet.gain.setValueAtTime(0.32, now);
-  delayFilter.type = "lowpass";
-  delayFilter.frequency.setValueAtTime(3000, now);
-
-  delay.connect(delayFilter);
-  delayFilter.connect(delayFeedback);
-  delayFeedback.connect(delay);
-  delayFilter.connect(delayWet);
-  delayWet.connect(songBus);
-
-  const leadBus = audioCtx.createGain();
-  leadBus.gain.setValueAtTime(1.0, now);
-  leadBus.connect(songBus);
-  leadBus.connect(delay);
+  const { songBus, leadBus } = createVictoryMixBus(audioCtx, now, {
+    masterVolume: VICTORY_MUSIC.masterVolume,
+    durationSeconds: totalDur,
+    fadeOutDuration: 0.9,
+    compressorThreshold: -14,
+    compressorRatio: 4,
+    delayTime: 0.22,
+    delayFeedbackGain: 0.24,
+    delayWetGain: 0.32,
+    delayCutoff: 3000,
+  });
 
   // 1. Orchestral-style brass & timpani cadence accents (D major cosmic progression)
   const brassSwells = [
@@ -2897,7 +3711,7 @@ function scheduleVictoryTrack(audioCtx) {
 }
 
 function playFinalVictoryMusic() {
-  if (victoryAudio.hasPlayed || victoryAudio.isPlaying || victoryAudio.pendingStart) return;
+  if (victoryAudio.isMuted || victoryAudio.hasPlayed || victoryAudio.isPlaying || victoryAudio.pendingStart) return;
 
   const audioCtx = ensureVictoryAudioContext();
   if (!audioCtx) return;
@@ -2956,44 +3770,17 @@ function scheduleChamber1VictoryTrack(audioCtx) {
 
   const now = audioCtx.currentTime + 0.03;
   const totalDur = CHAMBER1_MUSIC.durationSeconds;
-
-  const songBus = audioCtx.createGain();
-  const compressor = audioCtx.createDynamicsCompressor();
-  compressor.threshold.setValueAtTime(-15, now);
-  compressor.knee.setValueAtTime(12, now);
-  compressor.ratio.setValueAtTime(3.5, now);
-  compressor.attack.setValueAtTime(0.006, now);
-  compressor.release.setValueAtTime(0.2, now);
-
-  songBus.gain.setValueAtTime(CHAMBER1_MUSIC.masterVolume, now);
-  songBus.gain.setValueAtTime(CHAMBER1_MUSIC.masterVolume, now + totalDur - 0.85);
-  songBus.gain.linearRampToValueAtTime(0.0001, now + totalDur);
-
-  songBus.connect(compressor);
-  compressor.connect(audioCtx.destination);
-  victoryAudio.songBus = songBus;
-
-  // Crisp futuristic echo bus for solar-chime motif
-  const delay = audioCtx.createDelay(1.0);
-  const delayFeedback = audioCtx.createGain();
-  const delayWet = audioCtx.createGain();
-  const delayFilter = audioCtx.createBiquadFilter();
-  delay.delayTime.setValueAtTime(0.19, now);
-  delayFeedback.gain.setValueAtTime(0.2, now);
-  delayWet.gain.setValueAtTime(0.28, now);
-  delayFilter.type = "lowpass";
-  delayFilter.frequency.setValueAtTime(3400, now);
-
-  delay.connect(delayFilter);
-  delayFilter.connect(delayFeedback);
-  delayFeedback.connect(delay);
-  delayFilter.connect(delayWet);
-  delayWet.connect(songBus);
-
-  const leadBus = audioCtx.createGain();
-  leadBus.gain.setValueAtTime(1.0, now);
-  leadBus.connect(songBus);
-  leadBus.connect(delay);
+  const { songBus, leadBus } = createVictoryMixBus(audioCtx, now, {
+    masterVolume: CHAMBER1_MUSIC.masterVolume,
+    durationSeconds: totalDur,
+    fadeOutDuration: 0.85,
+    compressorThreshold: -15,
+    compressorRatio: 3.5,
+    delayTime: 0.19,
+    delayFeedbackGain: 0.2,
+    delayWetGain: 0.28,
+    delayCutoff: 3400,
+  });
 
   // 1. Warm futuristic sub-bass & soft horn support (A major -> Dmaj7 -> Esus4 -> A)
   const bassNotes = [
@@ -3092,7 +3879,7 @@ function scheduleChamber1VictoryTrack(audioCtx) {
 }
 
 function playChamber1VictoryMusic() {
-  if (victoryAudio.hasPlayed || victoryAudio.isPlaying || victoryAudio.pendingStart) return;
+  if (victoryAudio.isMuted || victoryAudio.hasPlayed || victoryAudio.isPlaying || victoryAudio.pendingStart) return;
 
   const audioCtx = ensureVictoryAudioContext();
   if (!audioCtx) return;
@@ -3146,16 +3933,55 @@ function gameLoop(timestamp) {
   if (state.isRunning) {
     update(dt);
   }
+  updateEffects(dt);
 
   render();
   requestAnimationFrame(gameLoop);
 }
 
 function init() {
+  if (!hasDocument || !canvas || !ctx) {
+    if (hasDocument) {
+      console.error("Magma Heliostat: Required #game-canvas 2D context is unavailable.");
+    }
+    return;
+  }
+  victoryAudio.isMuted = loadMutePreference();
+  syncMuteButton();
   bindEvents();
   resizeCanvas();
   startLevel(1);
+  showMainMenu();
   requestAnimationFrame(gameLoop);
 }
 
-init();
+if (hasDocument) {
+  init();
+}
+
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = {
+    CONFIG,
+    LEVELS,
+    STAR_THRESHOLDS,
+    state,
+    normalize,
+    getReflectedDirection,
+    intersectRayCircle,
+    getCanvasExitDistance,
+    updateBeamAndHit,
+    updateVents,
+    checkVentCollision,
+    updateShadow,
+    checkShadowCollision,
+    getShadowProximityInfo,
+    calculateLevelStars,
+    getCurrentProjectedStars,
+    formatCompletionDuration,
+    createLevelVents,
+    resetPlayerState,
+    resetShadowState,
+    updateMirrorRotation,
+    updateCollector,
+  };
+}

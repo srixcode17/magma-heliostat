@@ -28,12 +28,21 @@
           <span class="stat-value" id="hud-charge">0%</span>
         </div>
         <div class="stat-pill">
+          <span class="stat-label">Time</span>
+          <span class="stat-value" id="hud-time">0.0s</span>
+        </div>
+        <div class="stat-pill">
+          <span class="stat-label">Star Pace</span>
+          <span class="stat-value" id="hud-pace">★★★</span>
+        </div>
+        <div class="stat-pill">
           <span class="stat-label">Mirrors</span>
           <span class="stat-value" id="hud-mirrors">1 / 1</span>
         </div>
       </div>
 
       <div class="hud-actions">
+        <button type="button" class="btn btn-secondary" id="btn-mute" aria-pressed="false" title="Toggle audio (M)">Sound: On</button>
         <button type="button" class="btn btn-primary" id="btn-toggle">Pause</button>
         <button type="button" class="btn btn-secondary" id="btn-reset">Reset</button>
       </div>
@@ -49,6 +58,66 @@
           tabindex="0"
           aria-label="Magma Heliostat game canvas"
         ></canvas>
+
+        <!-- Main Menu Overlay -->
+        <div
+          class="completion-overlay"
+          id="main-menu-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="menu-title"
+        >
+          <div class="completion-card menu-card">
+            <div class="completion-crest completion-crest-victory" aria-hidden="true">
+              <span class="crest-orbit"></span>
+              <span class="crest-core"></span>
+            </div>
+            <p class="completion-eyebrow">Sector G-0701 &bull; Geothermal Optics</p>
+            <h2 class="completion-title" id="menu-title">MAGMA HELIOSTAT</h2>
+            <p class="completion-message">
+              Approach the heliostat mount, align the reflected solar beam onto the
+              moving collector, and stabilize each volcanic chamber.
+            </p>
+            <div class="menu-chamber-actions">
+              <button type="button" class="btn btn-primary btn-lg" id="btn-play-c1">
+                Play Chamber 01
+              </button>
+              <button type="button" class="btn btn-secondary btn-lg" id="btn-play-c2">
+                Play Chamber 02
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Pause Screen Overlay -->
+        <div
+          class="completion-overlay"
+          id="pause-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="pause-title"
+          hidden
+        >
+          <div class="completion-card menu-card">
+            <p class="completion-eyebrow" id="pause-eyebrow">Sector G-0701 &bull; Chamber 01</p>
+            <h2 class="completion-title" id="pause-title">SIMULATION PAUSED</h2>
+            <p class="completion-message">
+              Geothermal optics hold steady. Resume when ready, restart the chamber,
+              or return to the main menu.
+            </p>
+            <div class="menu-chamber-actions">
+              <button type="button" class="btn btn-primary btn-lg" id="btn-resume">
+                Resume
+              </button>
+              <button type="button" class="btn btn-secondary btn-lg" id="btn-pause-restart">
+                Restart Chamber
+              </button>
+              <button type="button" class="btn btn-secondary btn-lg" id="btn-pause-menu">
+                Main Menu
+              </button>
+            </div>
+          </div>
+        </div>
 
         <!-- Level Completion Screen Overlay -->
         <div
@@ -116,9 +185,12 @@
               </div>
             </div>
 
-            <div class="completion-actions">
+            <div class="completion-actions menu-chamber-actions">
               <button type="button" class="btn btn-primary btn-lg completion-cta" id="btn-next-level">
                 Continue to Level 2
+              </button>
+              <button type="button" class="btn btn-secondary btn-lg" id="btn-victory-menu">
+                Main Menu
               </button>
             </div>
           </div>
@@ -147,9 +219,12 @@
               <span class="completion-score-value" id="lose-score">0%</span>
             </div>
 
-            <div class="completion-actions">
+            <div class="completion-actions menu-chamber-actions">
               <button type="button" class="btn btn-primary btn-lg" id="btn-restart-level">
                 Restart Level 2
+              </button>
+              <button type="button" class="btn btn-secondary btn-lg" id="btn-lose-menu">
+                Main Menu
               </button>
             </div>
           </div>
@@ -159,17 +234,19 @@
 
     <!-- Bottom Status & Controls Bar -->
     <footer class="status-bar">
-      <span class="status-indicator" id="status-text">Active — Use Arrow keys to approach the Heliostat Mount</span>
+      <span class="status-indicator" id="status-text" aria-live="polite">Active — Use Arrow keys to approach the Heliostat Mount</span>
       <span class="controls-hint">
-        <span class="key-group"><kbd>Arrows</kbd> Move</span>
+        <span class="key-group"><kbd>Arrows</kbd>/<kbd>WASD</kbd> Move</span>
         <span class="hint-sep" aria-hidden="true">&bull;</span>
         <span class="key-group"><kbd>E</kbd> Interact</span>
         <span class="hint-sep" aria-hidden="true">&bull;</span>
-        <span class="key-group"><kbd>A</kbd>/<kbd>D</kbd> Rotate</span>
+        <span class="key-group"><kbd>A</kbd>/<kbd>D</kbd>+<kbd>Shift</kbd> Rotate</span>
         <span class="hint-sep" aria-hidden="true">&bull;</span>
-        <span class="key-group"><kbd>Space</kbd> Pause</span>
+        <span class="key-group"><kbd>Space</kbd>/<kbd>Esc</kbd> Pause</span>
         <span class="hint-sep" aria-hidden="true">&bull;</span>
         <span class="key-group"><kbd>R</kbd> Reset</span>
+        <span class="hint-sep" aria-hidden="true">&bull;</span>
+        <span class="key-group"><kbd>M</kbd> Mute</span>
       </span>
     </footer>
   </div>
