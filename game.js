@@ -158,6 +158,8 @@ const ui = hasDocument ? {
   statusText: document.getElementById("status-text"),
   chamberVal: document.getElementById("hud-chamber"),
   chargeVal: document.getElementById("hud-charge"),
+  timeVal: document.getElementById("hud-time"),
+  paceVal: document.getElementById("hud-pace"),
   mirrorsVal: document.getElementById("hud-mirrors"),
   completionOverlay: document.getElementById("level-complete-overlay"),
   completionCard: document.getElementById("completion-card"),
@@ -2797,6 +2799,14 @@ function syncUI() {
 
   ui.chamberVal.textContent = levelCfg.chamberLabel;
   ui.chargeVal.textContent = `${Math.round(state.illumination)}%`;
+  if (ui.timeVal) {
+    ui.timeVal.textContent = formatCompletionDuration(state.elapsedTime);
+  }
+  if (ui.paceVal) {
+    const projected = getCurrentProjectedStars(state.level, state.elapsedTime);
+    ui.paceVal.textContent = "★".repeat(projected) + "☆".repeat(3 - projected);
+    ui.paceVal.style.color = projected === 3 ? "#ffd166" : projected === 2 ? "#67e8f9" : "#9fb7d3";
+  }
   ui.mirrorsVal.textContent = "1 / 1";
 }
 
