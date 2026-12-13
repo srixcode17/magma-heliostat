@@ -150,6 +150,7 @@ const canvas = hasDocument ? document.getElementById("game-canvas") : null;
 const ctx = canvas && typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;
 
 const ui = hasDocument ? {
+  muteBtn: document.getElementById("btn-mute"),
   toggleBtn: document.getElementById("btn-toggle"),
   resetBtn: document.getElementById("btn-reset"),
   menuOverlay: document.getElementById("main-menu-overlay"),
@@ -208,6 +209,7 @@ const INPUT_BINDINGS = {
   interact: ["KeyE"],
   pause: ["Space", "Escape"],
   reset: ["KeyR"],
+  mute: ["KeyM"],
 };
 
 const state = {
@@ -479,6 +481,7 @@ function updateBeamAndHit() {
     state.beam.endY = hitY;
     if (!wasIlluminated && state.isRunning) {
       spawnSparkBurst(hitX, hitY, "#ffd166", 10, 130);
+      playSfx("lock");
     }
   } else {
     state.collector.isIlluminated = false;
@@ -522,6 +525,7 @@ function updateMirrorProximity() {
       state.mirror.isInteracting = true;
       state.mirror.activationPulse = 1;
       spawnSparkBurst(state.mirror.x, state.mirror.y, "#00f0ff", 10, 95);
+      playSfx("engage");
       state.player.interactBufferTimer = 0;
     }
   }
@@ -2719,6 +2723,7 @@ function triggerLose(reason) {
   if (state.hasLost || state.levelCompleted) return;
 
   stopFinalVictoryMusic();
+  playSfx("lose");
   state.mode = "lost";
   state.hasLost = true;
   state.loseReason = reason === "shadow" ? "shadow" : "vent";
@@ -2850,10 +2855,12 @@ function toggleMirrorInteraction() {
     state.keys.left = false;
     state.keys.right = false;
     state.player.interactBufferTimer = 0;
+    playSfx("disengage");
   } else if (state.mirror.isPlayerNear) {
     state.mirror.isInteracting = true;
     state.mirror.activationPulse = 1;
     spawnSparkBurst(state.mirror.x, state.mirror.y, "#00f0ff", 10, 95);
+    playSfx("engage");
     state.player.interactBufferTimer = 0;
   } else {
     state.player.interactBufferTimer = CONFIG.PLAYER.interactBufferWindow;
@@ -3064,6 +3071,13 @@ function bindEvents() {
     ui.loseMenuBtn.addEventListener("click", () => showMainMenu());
   }
 
+  if (ui.muteBtn) {
+    ui.muteBtn.addEventListener("click", (event) => {
+      toggleAudioMute();
+      event.currentTarget.blur();
+    });
+  }
+
   ui.toggleBtn.addEventListener("click", (event) => {
     unlockVictoryAudio();
     toggleRunState();
@@ -3106,6 +3120,10 @@ function bindEvents() {
       if (!event.repeat) {
         resetGame();
       }
+    } else if (isActionKey(event, "mute")) {
+      if (!event.repeat) {
+        toggleAudioMute();
+      }
     }
   });
 
@@ -3121,6 +3139,8 @@ function bindEvents() {
 // 8B. FINAL VICTORY AUDIO (WEB AUDIO API — LEVEL 2 COMPLETION ONLY)
 // ============================================================================
 
+const MUTE_STORAGE_KEY = "magma_heliostat_muted";
+
 const VICTORY_MUSIC = {
   masterVolume: 0.24,
   durationSeconds: 7.8,
@@ -3128,6 +3148,7 @@ const VICTORY_MUSIC = {
 
 const victoryAudio = {
   ctx: null,
+  isMuted: false,
   isPlaying: false,
   hasPlayed: false,
   pendingStart: false,
@@ -3136,6 +3157,90 @@ const victoryAudio = {
   activeSources: [],
   endTimerId: null,
 };
+
+function loadMutePreference() {
+  try {
+    return typeof localStorage !== "undefined" && localStorage.getItem(MUTE_STORAGE_KEY) === "1";
+  } catch (_) {
+    return false;
+  }
+}
+
+function syncMuteButton() {
+  if (!ui.muteBtn) return;
+  ui.muteBtn.textContent = victoryAudio.isMuted ? "Sound: Muted" : "Sound: On";
+  ui.muteBtn.setAttribute("aria-pressed", String(victoryAudio.isMuted));
+}
+
+function toggleAudioMute() {
+  victoryAudio.isMuted = !victoryAudio.isMuted;
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(MUTE_STORAGE_KEY, victoryAudio.isMuted ? "1" : "0");
+    }
+  } catch (_) {}
+
+  if (victoryAudio.isMuted) {
+    stopFinalVictoryMusic();
+  } else {
+    unlockVictoryAudio();
+    playSfx("ui");
+  }
+  syncMuteButton();
+}
+
+function playSfx(type) {
+  if (victoryAudio.isMuted || !hasDocument) return;
+  const audioCtx = ensureVictoryAudioContext();
+  if (!audioCtx || audioCtx.state !== "running") return;
+
+  const now = audioCtx.currentTime;
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.connect(gain);
+  gain.connect(audioCtx.destination);
+
+  if (type === "engage") {
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(520, now);
+    osc.frequency.exponentialRampToValueAtTime(880, now + 0.11);
+    gain.gain.setValueAtTime(0.08, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+    osc.start(now);
+    osc.stop(now + 0.15);
+  } else if (type === "disengage") {
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(640, now);
+    osc.frequency.exponentialRampToValueAtTime(380, now + 0.1);
+    gain.gain.setValueAtTime(0.065, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
+    osc.start(now);
+    osc.stop(now + 0.13);
+  } else if (type === "lock") {
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(740, now);
+    osc.frequency.exponentialRampToValueAtTime(1110, now + 0.14);
+    gain.gain.setValueAtTime(0.08, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+    osc.start(now);
+    osc.stop(now + 0.19);
+  } else if (type === "lose") {
+    osc.type = "sawtooth";
+    osc.frequency.setValueAtTime(190, now);
+    osc.frequency.exponentialRampToValueAtTime(68, now + 0.34);
+    gain.gain.setValueAtTime(0.11, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.38);
+    osc.start(now);
+    osc.stop(now + 0.4);
+  } else {
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(620, now);
+    gain.gain.setValueAtTime(0.045, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.05);
+    osc.start(now);
+    osc.stop(now + 0.06);
+  }
+}
 
 function syncVictoryAudioAttributes(status) {
   if (!ui.completionOverlay) return;
@@ -3496,7 +3601,7 @@ function scheduleVictoryTrack(audioCtx) {
 }
 
 function playFinalVictoryMusic() {
-  if (victoryAudio.hasPlayed || victoryAudio.isPlaying || victoryAudio.pendingStart) return;
+  if (victoryAudio.isMuted || victoryAudio.hasPlayed || victoryAudio.isPlaying || victoryAudio.pendingStart) return;
 
   const audioCtx = ensureVictoryAudioContext();
   if (!audioCtx) return;
@@ -3664,7 +3769,7 @@ function scheduleChamber1VictoryTrack(audioCtx) {
 }
 
 function playChamber1VictoryMusic() {
-  if (victoryAudio.hasPlayed || victoryAudio.isPlaying || victoryAudio.pendingStart) return;
+  if (victoryAudio.isMuted || victoryAudio.hasPlayed || victoryAudio.isPlaying || victoryAudio.pendingStart) return;
 
   const audioCtx = ensureVictoryAudioContext();
   if (!audioCtx) return;
@@ -3731,6 +3836,8 @@ function init() {
     }
     return;
   }
+  victoryAudio.isMuted = loadMutePreference();
+  syncMuteButton();
   bindEvents();
   resizeCanvas();
   startLevel(1);
