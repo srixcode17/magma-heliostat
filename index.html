@@ -88,6 +88,36 @@
           </div>
         </div>
 
+        <!-- Pause Screen Overlay -->
+        <div
+          class="completion-overlay"
+          id="pause-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="pause-title"
+          hidden
+        >
+          <div class="completion-card menu-card">
+            <p class="completion-eyebrow" id="pause-eyebrow">Sector G-0701 &bull; Chamber 01</p>
+            <h2 class="completion-title" id="pause-title">SIMULATION PAUSED</h2>
+            <p class="completion-message">
+              Geothermal optics hold steady. Resume when ready, restart the chamber,
+              or return to the main menu.
+            </p>
+            <div class="menu-chamber-actions">
+              <button type="button" class="btn btn-primary btn-lg" id="btn-resume">
+                Resume
+              </button>
+              <button type="button" class="btn btn-secondary btn-lg" id="btn-pause-restart">
+                Restart Chamber
+              </button>
+              <button type="button" class="btn btn-secondary btn-lg" id="btn-pause-menu">
+                Main Menu
+              </button>
+            </div>
+          </div>
+        </div>
+
         <!-- Level Completion Screen Overlay -->
         <div
           class="completion-overlay completion-overlay-victory"
@@ -154,9 +184,12 @@
               </div>
             </div>
 
-            <div class="completion-actions">
+            <div class="completion-actions menu-chamber-actions">
               <button type="button" class="btn btn-primary btn-lg completion-cta" id="btn-next-level">
                 Continue to Level 2
+              </button>
+              <button type="button" class="btn btn-secondary btn-lg" id="btn-victory-menu">
+                Main Menu
               </button>
             </div>
           </div>
@@ -185,9 +218,12 @@
               <span class="completion-score-value" id="lose-score">0%</span>
             </div>
 
-            <div class="completion-actions">
+            <div class="completion-actions menu-chamber-actions">
               <button type="button" class="btn btn-primary btn-lg" id="btn-restart-level">
                 Restart Level 2
+              </button>
+              <button type="button" class="btn btn-secondary btn-lg" id="btn-lose-menu">
+                Main Menu
               </button>
             </div>
           </div>

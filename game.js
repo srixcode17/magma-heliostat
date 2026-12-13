@@ -155,6 +155,13 @@ const ui = hasDocument ? {
   menuOverlay: document.getElementById("main-menu-overlay"),
   playC1Btn: document.getElementById("btn-play-c1"),
   playC2Btn: document.getElementById("btn-play-c2"),
+  pauseOverlay: document.getElementById("pause-overlay"),
+  pauseEyebrow: document.getElementById("pause-eyebrow"),
+  resumeBtn: document.getElementById("btn-resume"),
+  pauseRestartBtn: document.getElementById("btn-pause-restart"),
+  pauseMenuBtn: document.getElementById("btn-pause-menu"),
+  victoryMenuBtn: document.getElementById("btn-victory-menu"),
+  loseMenuBtn: document.getElementById("btn-lose-menu"),
   statusText: document.getElementById("status-text"),
   chamberVal: document.getElementById("hud-chamber"),
   chargeVal: document.getElementById("hud-charge"),
@@ -199,7 +206,7 @@ const INPUT_BINDINGS = {
   rotateLeft: ["KeyA"],
   rotateRight: ["KeyD"],
   interact: ["KeyE"],
-  pause: ["Space"],
+  pause: ["Space", "Escape"],
   reset: ["KeyR"],
 };
 
@@ -2763,6 +2770,14 @@ function syncUI() {
   ui.toggleBtn.textContent = state.isRunning ? "Pause" : "Start";
   ui.toggleBtn.disabled = isModalOpen;
 
+  if (ui.pauseOverlay) {
+    const isPaused = state.mode === "paused";
+    ui.pauseOverlay.hidden = !isPaused;
+    if (isPaused && ui.pauseEyebrow) {
+      ui.pauseEyebrow.textContent = `Sector G-0701 • Chamber ${levelCfg.chamberLabel}`;
+    }
+  }
+
   if (isMenuOpen) {
     ui.statusText.textContent = "Select a Chamber to begin the mission";
   } else if (state.hasLost) {
@@ -2815,7 +2830,13 @@ function toggleRunState() {
   if (state.mode === "menu" || state.levelCompleted || state.hasLost) return;
   state.isRunning = !state.isRunning;
   state.mode = state.isRunning ? "playing" : "paused";
+  if (!state.isRunning) {
+    clearAllInputs();
+  }
   syncUI();
+  if (!state.isRunning && ui.resumeBtn) {
+    ui.resumeBtn.focus();
+  }
 }
 
 function toggleMirrorInteraction() {
@@ -2921,6 +2942,7 @@ function showMainMenu() {
   state.isRunning = false;
   state.mirror.isInteracting = false;
   clearAllInputs();
+  if (ui.pauseOverlay) ui.pauseOverlay.hidden = true;
   if (ui.completionOverlay) ui.completionOverlay.hidden = true;
   if (ui.loseOverlay) ui.loseOverlay.hidden = true;
   if (ui.menuOverlay) {
@@ -3012,6 +3034,34 @@ function bindEvents() {
       event.currentTarget.blur();
       canvas.focus();
     });
+  }
+
+  if (ui.resumeBtn) {
+    ui.resumeBtn.addEventListener("click", (event) => {
+      unlockVictoryAudio();
+      toggleRunState();
+      event.currentTarget.blur();
+      canvas.focus();
+    });
+  }
+
+  if (ui.pauseRestartBtn) {
+    ui.pauseRestartBtn.addEventListener("click", (event) => {
+      unlockVictoryAudio();
+      resetGame();
+      event.currentTarget.blur();
+      canvas.focus();
+    });
+  }
+
+  if (ui.pauseMenuBtn) {
+    ui.pauseMenuBtn.addEventListener("click", () => showMainMenu());
+  }
+  if (ui.victoryMenuBtn) {
+    ui.victoryMenuBtn.addEventListener("click", () => showMainMenu());
+  }
+  if (ui.loseMenuBtn) {
+    ui.loseMenuBtn.addEventListener("click", () => showMainMenu());
   }
 
   ui.toggleBtn.addEventListener("click", (event) => {
