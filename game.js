@@ -251,6 +251,8 @@ const state = {
   beam: {
     endX: CONFIG.MIRROR.x,
     endY: CONFIG.MIRROR.y,
+    railCrossX: CONFIG.MIRROR.x,
+    aimDelta: Infinity,
   },
 
   vents: [],
@@ -352,10 +354,10 @@ function getReflectedDirection(mirrorAngle) {
 
   // Standard reflection formula: R = I - 2 * (I · N) * N
   const dot = incoming.x * nx + incoming.y * ny;
-  return {
-    x: incoming.x - 2 * dot * nx,
-    y: incoming.y - 2 * dot * ny,
-  };
+  return normalize(
+    incoming.x - 2 * dot * nx,
+    incoming.y - 2 * dot * ny
+  );
 }
 
 /**
@@ -399,6 +401,15 @@ function getCanvasExitDistance(ox, oy, dx, dy) {
  */
 function updateBeamAndHit() {
   const dir = getReflectedDirection(state.mirror.angle);
+  if (dir.y < -0.0001) {
+    const tRail = (CONFIG.COLLECTOR.y - state.mirror.y) / dir.y;
+    state.beam.railCrossX = state.mirror.x + dir.x * tRail;
+    state.beam.aimDelta = state.beam.railCrossX - state.collector.x;
+  } else {
+    state.beam.railCrossX = state.mirror.x;
+    state.beam.aimDelta = Infinity;
+  }
+
   const hitDist = intersectRayCircle(
     state.mirror.x,
     state.mirror.y,
@@ -1350,6 +1361,23 @@ function drawSunlightBeams() {
     state.beam.endY,
     state.collector.isIlluminated
   );
+
+  // Subtle aim-point reticle on the collector rail while operating the mirror
+  if (state.mirror.isInteracting && !state.collector.isIlluminated && Number.isFinite(state.beam.aimDelta)) {
+    const crossX = state.beam.railCrossX;
+    if (crossX >= CONFIG.COLLECTOR.startX - 40 && crossX <= CONFIG.COLLECTOR.endX + 40) {
+      const isClose = Math.abs(state.beam.aimDelta) <= CONFIG.COLLECTOR.radius * 2.1;
+      ctx.save();
+      ctx.strokeStyle = isClose ? "rgba(255, 209, 102, 0.75)" : "rgba(0, 240, 255, 0.42)";
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.arc(crossX, CONFIG.COLLECTOR.y, 12, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+  }
 }
 
 function drawSunSource() {
@@ -1727,8 +1755,9 @@ function drawCollector() {
   ctx.textAlign = "center";
   ctx.font = '700 12px "Segoe UI", system-ui, sans-serif';
   ctx.fillStyle = isIlluminated ? "#ffd166" : "#9fb7d3";
+  const levelCfg = LEVELS[state.level] || LEVELS[1];
   ctx.fillText(
-    isIlluminated ? "RECEIVING SUNLIGHT!" : "SOLAR COLLECTOR",
+    isIlluminated ? `LOCKED • +${levelCfg.chargeRate}%/s` : "SOLAR COLLECTOR",
     x,
     y - r - 16
   );
