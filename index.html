@@ -14,7 +14,7 @@
         <span class="brand-emblem" aria-hidden="true"></span>
         <div class="brand-text">
           <h1 class="game-title">Magma Heliostat</h1>
-          <p class="game-subtitle">Solar-Volcanic Mirror Sanctum</p>
+          <p class="game-subtitle">Geothermal Optics Facility &bull; Sector G-0701</p>
         </div>
       </div>
 
@@ -52,36 +52,79 @@
 
         <!-- Level Completion Screen Overlay -->
         <div
-          class="completion-overlay"
+          class="completion-overlay completion-overlay-victory"
           id="level-complete-overlay"
           role="dialog"
           aria-modal="true"
           aria-labelledby="completion-title"
           hidden
         >
-          <div class="completion-card">
-            <div class="completion-crest" aria-hidden="true"></div>
-            <p class="completion-eyebrow" id="completion-eyebrow">Chamber 01 Cleared</p>
-            <h2 class="completion-title" id="completion-title">Level 1 Completed</h2>
+          <div class="completion-card completion-card-chamber1" id="completion-card">
+            <div class="completion-crest completion-crest-victory" aria-hidden="true">
+              <span class="crest-orbit"></span>
+              <span class="crest-core"></span>
+            </div>
+            <p class="completion-eyebrow" id="completion-eyebrow">Sector G-0701 &bull; Chamber 01</p>
+            <h2 class="completion-title" id="completion-title">CHAMBER 01 — STABILIZED</h2>
+            <div class="completion-divider" aria-hidden="true"></div>
+            <div class="completion-rating" id="completion-rating" aria-label="Level rating: 3 out of 3 stars">
+              <div class="rating-stars-row" id="completion-stars">
+                <span class="rating-star" data-star="1" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" class="rating-star-svg" focusable="false">
+                    <path d="M12 2.2l2.92 6.06 6.68.93-4.86 4.68 1.18 6.63L12 17.32 6.08 20.5l1.18-6.63L2.4 9.19l6.68-.93L12 2.2z" />
+                  </svg>
+                </span>
+                <span class="rating-star" data-star="2" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" class="rating-star-svg" focusable="false">
+                    <path d="M12 2.2l2.92 6.06 6.68.93-4.86 4.68 1.18 6.63L12 17.32 6.08 20.5l1.18-6.63L2.4 9.19l6.68-.93L12 2.2z" />
+                  </svg>
+                </span>
+                <span class="rating-star" data-star="3" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" class="rating-star-svg" focusable="false">
+                    <path d="M12 2.2l2.92 6.06 6.68.93-4.86 4.68 1.18 6.63L12 17.32 6.08 20.5l1.18-6.63L2.4 9.19l6.68-.93L12 2.2z" />
+                  </svg>
+                </span>
+              </div>
+              <p class="rating-caption" id="completion-rating-text">Chamber 01 Rating &bull; 3 / 3 Stars</p>
+            </div>
             <p class="completion-message" id="completion-message">
-              Masterful alignment! You guided the solar beam onto the moving collector
-              and energized the first volcanic core.
+              Solar beam locked onto the moving collector. Geothermal core energized
+              and ready for Sector 02.
             </p>
 
-            <div class="completion-score-box">
+            <div class="completion-score-box" id="completion-score-box">
               <span class="completion-score-label">Final Illumination Score</span>
               <span class="completion-score-value" id="completion-score">100%</span>
             </div>
 
+            <div class="completion-stats-grid" id="completion-stats-grid" hidden>
+              <div class="victory-stat">
+                <span class="victory-stat-label">Chambers Cleared</span>
+                <span class="victory-stat-value victory-stat-cyan" id="stat-chambers">2 / 2</span>
+              </div>
+              <div class="victory-stat">
+                <span class="victory-stat-label">Final Core Charge</span>
+                <span class="victory-stat-value victory-stat-gold" id="stat-charge">100%</span>
+              </div>
+              <div class="victory-stat">
+                <span class="victory-stat-label">Chamber 02 Time</span>
+                <span class="victory-stat-value victory-stat-purple" id="stat-time">0.0s</span>
+              </div>
+              <div class="victory-stat">
+                <span class="victory-stat-label">Hazards Cleared</span>
+                <span class="victory-stat-value victory-stat-cyan" id="stat-hazards">5 Vents &bull; 3.0s Shadow</span>
+              </div>
+            </div>
+
             <div class="completion-actions">
-              <button type="button" class="btn btn-primary btn-lg" id="btn-next-level">
+              <button type="button" class="btn btn-primary btn-lg completion-cta" id="btn-next-level">
                 Continue to Level 2
               </button>
             </div>
           </div>
         </div>
 
-        <!-- Lose Screen Overlay (Active Basalt Vent Hazard) -->
+        <!-- Lose Screen Overlay (Level 2 Hazards: Basalt Vent / 3s Shadow) -->
         <div
           class="completion-overlay"
           id="lose-overlay"
@@ -90,9 +133,9 @@
           aria-labelledby="lose-title"
           hidden
         >
-          <div class="completion-card completion-card-danger">
-            <div class="completion-crest completion-crest-danger" aria-hidden="true"></div>
-            <p class="completion-eyebrow completion-eyebrow-danger">Chamber 02 Hazard</p>
+          <div class="completion-card completion-card-danger" id="lose-card">
+            <div class="completion-crest completion-crest-danger" id="lose-crest" aria-hidden="true"></div>
+            <p class="completion-eyebrow completion-eyebrow-danger" id="lose-eyebrow">Chamber 02 Hazard</p>
             <h2 class="completion-title" id="lose-title">Scorched by Basalt Vent</h2>
             <p class="completion-message" id="lose-message">
               You touched an erupting basalt vent! Wait for vents to cool into their
@@ -117,7 +160,17 @@
     <!-- Bottom Status & Controls Bar -->
     <footer class="status-bar">
       <span class="status-indicator" id="status-text">Active — Use Arrow keys to approach the Heliostat Mount</span>
-      <span class="controls-hint">Arrows: Move &bull; E: Interact &bull; A / D: Rotate Mirror &bull; Space: Pause &bull; R: Reset</span>
+      <span class="controls-hint">
+        <span class="key-group"><kbd>Arrows</kbd> Move</span>
+        <span class="hint-sep" aria-hidden="true">&bull;</span>
+        <span class="key-group"><kbd>E</kbd> Interact</span>
+        <span class="hint-sep" aria-hidden="true">&bull;</span>
+        <span class="key-group"><kbd>A</kbd>/<kbd>D</kbd> Rotate</span>
+        <span class="hint-sep" aria-hidden="true">&bull;</span>
+        <span class="key-group"><kbd>Space</kbd> Pause</span>
+        <span class="hint-sep" aria-hidden="true">&bull;</span>
+        <span class="key-group"><kbd>R</kbd> Reset</span>
+      </span>
     </footer>
   </div>
 

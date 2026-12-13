@@ -59,6 +59,14 @@ const CONFIG = {
     activeDuration: 2.2,   // seconds erupting (dangerous)
   },
 
+  // 3-second delayed shadow hazard (Level 2 only)
+  SHADOW: {
+    delaySeconds: 3.0,
+    hitRadius: 12,
+    trailInterval: 0.05,
+    trailLifetime: 0.7,
+  },
+
   COLORS: {
     skyTop: "#120c0e",
     skyBottom: "#241311",
@@ -81,21 +89,32 @@ const LEVELS = {
     chamberLabel: "01",
     collectorSpeed: 115,
     chargeRate: 24,
+    interactRadius: 150,
+    disengageRadius: 150,
+    shadowEnabled: false,
     vents: [],
   },
   2: {
     chamberLabel: "02",
-    collectorSpeed: 145,
-    chargeRate: 20,
+    collectorSpeed: 125,
+    chargeRate: 45,
+    interactRadius: 185,
+    disengageRadius: 290,
+    shadowEnabled: true,
     // Staggered volcanic basalt vents across Chamber 02 (clear of player spawn & mount ring)
     vents: [
-      { x: 548, y: 535, phaseOffset: 0.0 },
-      { x: 492, y: 405, phaseOffset: 2.4 },
+      { x: 665, y: 560, phaseOffset: 0.0 },
+      { x: 515, y: 350, phaseOffset: 2.4 },
       { x: 705, y: 400, phaseOffset: 1.2 },
       { x: 910, y: 515, phaseOffset: 3.1 },
-      { x: 215, y: 425, phaseOffset: 1.8 },
+      { x: 140, y: 340, phaseOffset: 1.8 },
     ],
   },
+};
+
+const STAR_THRESHOLDS = {
+  1: { threeStarMaxTime: 14.0, twoStarMaxTime: 24.0 },
+  2: { threeStarMaxTime: 16.0, twoStarMaxTime: 28.0 },
 };
 
 // ============================================================================
@@ -113,12 +132,27 @@ const ui = {
   chargeVal: document.getElementById("hud-charge"),
   mirrorsVal: document.getElementById("hud-mirrors"),
   completionOverlay: document.getElementById("level-complete-overlay"),
+  completionCard: document.getElementById("completion-card"),
   completionEyebrow: document.getElementById("completion-eyebrow"),
   completionTitle: document.getElementById("completion-title"),
+  completionRating: document.getElementById("completion-rating"),
+  completionStarEls: Array.from(document.querySelectorAll("#completion-stars .rating-star")),
+  completionRatingText: document.getElementById("completion-rating-text"),
   completionMessage: document.getElementById("completion-message"),
+  completionScoreBox: document.getElementById("completion-score-box"),
   completionScore: document.getElementById("completion-score"),
+  completionStatsGrid: document.getElementById("completion-stats-grid"),
+  statChambers: document.getElementById("stat-chambers"),
+  statCharge: document.getElementById("stat-charge"),
+  statTime: document.getElementById("stat-time"),
+  statHazards: document.getElementById("stat-hazards"),
   nextLevelBtn: document.getElementById("btn-next-level"),
   loseOverlay: document.getElementById("lose-overlay"),
+  loseCard: document.getElementById("lose-card"),
+  loseCrest: document.getElementById("lose-crest"),
+  loseEyebrow: document.getElementById("lose-eyebrow"),
+  loseTitle: document.getElementById("lose-title"),
+  loseMessage: document.getElementById("lose-message"),
   loseScore: document.getElementById("lose-score"),
   restartLevelBtn: document.getElementById("btn-restart-level"),
 };
@@ -180,10 +214,24 @@ const state = {
   },
 
   vents: [],
+  shadow: {
+    enabled: false,
+    isActive: false,
+    x: CONFIG.PLAYER.startX,
+    y: CONFIG.PLAYER.startY,
+    facingX: 0,
+    facingY: -1,
+    strideTime: 0,
+    trailTimer: 0,
+    history: [], // { time, x, y, facingX, facingY }
+    trail: [],   // fading purple neon afterimages
+  },
   illumination: 0, // 0 to 100%
   isCharged: false,
   levelCompleted: false, // Prevents completion screen from triggering repeatedly
+  levelStars: { 1: 0, 2: 0 }, // Independent 1-3 star rating per level
   hasLost: false,
+  loseReason: null, // "vent" | "shadow"
 };
 
 /**
@@ -341,15 +389,24 @@ function updateBeamAndHit() {
 // 6. UPDATE LOOP
 // ============================================================================
 
+function getMirrorInteractRadius() {
+  return (LEVELS[state.level] || LEVELS[1]).interactRadius || CONFIG.MIRROR.interactRadius;
+}
+
+function getMirrorDisengageRadius() {
+  const levelCfg = LEVELS[state.level] || LEVELS[1];
+  return levelCfg.disengageRadius || getMirrorInteractRadius();
+}
+
 function updateMirrorProximity() {
   const dx = state.player.x - state.mirror.x;
   const dy = state.player.y - (state.mirror.y + 10);
   const distance = Math.hypot(dx, dy);
 
-  state.mirror.isPlayerNear = distance <= CONFIG.MIRROR.interactRadius;
+  state.mirror.isPlayerNear = distance <= getMirrorInteractRadius();
 
-  // Automatically disengage mirror control if the player moves away from the mount
-  if (!state.mirror.isPlayerNear && state.mirror.isInteracting) {
+  // Automatically disengage mirror control only when the player moves past the disengage radius
+  if (state.mirror.isInteracting && distance > getMirrorDisengageRadius()) {
     state.mirror.isInteracting = false;
     state.keys.left = false;
     state.keys.right = false;
@@ -386,7 +443,118 @@ function checkVentCollision() {
 }
 
 /**
- * Advances player movement, vents, mirror rotation, collector, and progress.
+ * Records the player's position & timestamp continuously and interpolates
+ * the cyberpunk shadow echo exactly 3.0 seconds behind (Level 2 only).
+ */
+function updateShadow(dt) {
+  const s = state.shadow;
+  if (!s.enabled) return;
+
+  // Record current player state with simulation timestamp
+  s.history.push({
+    time: state.elapsedTime,
+    x: state.player.x,
+    y: state.player.y,
+    facingX: state.player.facingX,
+    facingY: state.player.facingY,
+  });
+
+  // Age existing purple trail afterimages
+  for (let i = s.trail.length - 1; i >= 0; i--) {
+    s.trail[i].alpha -= dt / CONFIG.SHADOW.trailLifetime;
+    if (s.trail[i].alpha <= 0) {
+      s.trail.splice(i, 1);
+    }
+  }
+
+  // Wait until 3.0 seconds of path history have elapsed before activating hazard
+  const targetTime = state.elapsedTime - CONFIG.SHADOW.delaySeconds;
+  if (targetTime < 0) {
+    s.isActive = false;
+    return;
+  }
+
+  // Drop samples older than needed while keeping one bracket sample <= targetTime
+  while (s.history.length > 2 && s.history[1].time <= targetTime) {
+    s.history.shift();
+  }
+
+  const prevSample = s.history[0];
+  const nextSample = s.history[1] || prevSample;
+  const span = nextSample.time - prevSample.time;
+  const t = span > 0 ? Math.max(0, Math.min(1, (targetTime - prevSample.time) / span)) : 0;
+
+  const prevX = s.x;
+  const prevY = s.y;
+
+  s.isActive = true;
+  s.x = prevSample.x + (nextSample.x - prevSample.x) * t;
+  s.y = prevSample.y + (nextSample.y - prevSample.y) * t;
+  s.facingX = prevSample.facingX + (nextSample.facingX - prevSample.facingX) * t;
+  s.facingY = prevSample.facingY + (nextSample.facingY - prevSample.facingY) * t;
+
+  const movedDist = Math.hypot(s.x - prevX, s.y - prevY);
+  if (movedDist > 0.2) {
+    s.strideTime += (movedDist / 35);
+    s.trailTimer += dt;
+    if (s.trailTimer >= CONFIG.SHADOW.trailInterval) {
+      s.trailTimer = 0;
+      s.trail.push({
+        x: s.x,
+        y: s.y,
+        alpha: 0.72,
+      });
+    }
+  }
+}
+
+/**
+ * Checks collision between the active 3-second delayed shadow and the player.
+ */
+function checkShadowCollision() {
+  const s = state.shadow;
+  if (!s.enabled || !s.isActive) return false;
+
+  const distance = Math.hypot(state.player.x - s.x, state.player.y - s.y);
+  return distance <= CONFIG.PLAYER.hitRadius + CONFIG.SHADOW.hitRadius;
+}
+
+/**
+ * Computes visual-only shadow proximity metrics for the Level 2 warning HUD/aura.
+ * Thresholds: safe (>220px), caution (140-220px), approaching (80-140px), critical (<=80px).
+ */
+function getShadowProximityInfo() {
+  const s = state.shadow;
+  if (!s.enabled || !s.isActive) {
+    return { active: false, stage: "safe", distance: Infinity, danger: 0, angle: 0 };
+  }
+
+  const dx = s.x - state.player.x;
+  const dy = s.y - state.player.y;
+  const distance = Math.hypot(dx, dy);
+  const angle = distance > 0.0001 ? Math.atan2(dy, dx) : 0;
+
+  const warnMax = 220;
+  const catchRadius = CONFIG.PLAYER.hitRadius + CONFIG.SHADOW.hitRadius;
+  const span = Math.max(1, warnMax - catchRadius);
+  const danger = distance <= warnMax
+    ? Math.max(0, Math.min(1, (warnMax - distance) / span))
+    : 0;
+
+  let stage = "safe";
+  if (distance <= 80) {
+    stage = "critical";
+  } else if (distance <= 140) {
+    stage = "approaching";
+  } else if (distance <= warnMax) {
+    stage = "caution";
+  }
+
+  return { active: true, stage, distance, danger, angle };
+}
+
+/**
+ * Advances player movement, vents, shadow hazard, mirror rotation, collector, and progress.
  * @param {number} dt - Time elapsed since previous frame in seconds.
  */
 function update(dt) {
@@ -402,13 +570,22 @@ function update(dt) {
     updateVents(dt);
     const hitVent = checkVentCollision();
     if (hitVent) {
-      triggerLose();
+      triggerLose("vent");
       return;
     }
   }
 
-  // 3. Rotate mirror left (A) or right (D) ONLY while actively interacting near the mount
-  if (state.mirror.isInteracting && state.mirror.isPlayerNear) {
+  // 2b. Update 3-second delayed shadow hazard & check collision (Level 2 only)
+  if (state.shadow.enabled) {
+    updateShadow(dt);
+    if (checkShadowCollision()) {
+      triggerLose("shadow");
+      return;
+    }
+  }
+
+  // 3. Rotate mirror left (A) or right (D) ONLY while actively interacting within the disengage radius
+  if (state.mirror.isInteracting) {
     let rotateInput = 0;
     if (state.keys.left) rotateInput -= 1;
     if (state.keys.right) rotateInput += 1;
@@ -560,70 +737,304 @@ function render() {
   drawSunSource();
   drawHeliostatMount();
   drawCollector();
+  drawShadowHazard();
   drawPlayer();
   drawEmbers();
   drawIlluminationProgress();
 }
 
 function drawBackground() {
+  // Deep midnight-navy to dark-slate cyber-facility sky gradient
   const skyGrad = ctx.createLinearGradient(0, 0, 0, CONFIG.HEIGHT);
-  skyGrad.addColorStop(0, CONFIG.COLORS.skyTop);
-  skyGrad.addColorStop(1, CONFIG.COLORS.skyBottom);
+  skyGrad.addColorStop(0, "#050814");
+  skyGrad.addColorStop(0.48, "#0a1124");
+  skyGrad.addColorStop(0.82, "#11162a");
+  skyGrad.addColorStop(1, "#1c1220");
   ctx.fillStyle = skyGrad;
   ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
 
-  // Warm magma caldera glow rising from the bottom center
-  const glow = ctx.createRadialGradient(
+  // Cool neon cyan ambient wash around upper-left solar intake & upper facility ceiling
+  const cyanAmbient = ctx.createRadialGradient(200, 90, 20, 240, 120, 520);
+  cyanAmbient.addColorStop(0, "rgba(0, 240, 255, 0.10)");
+  cyanAmbient.addColorStop(0.55, "rgba(14, 165, 233, 0.04)");
+  cyanAmbient.addColorStop(1, "rgba(0, 240, 255, 0)");
+  ctx.fillStyle = cyanAmbient;
+  ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
+
+  // Subtle electric-purple atmospheric depth wash in upper-right sector
+  const purpleAmbient = ctx.createRadialGradient(1060, 150, 20, 1020, 180, 480);
+  purpleAmbient.addColorStop(0, "rgba(192, 38, 211, 0.11)");
+  purpleAmbient.addColorStop(0.6, "rgba(126, 34, 206, 0.04)");
+  purpleAmbient.addColorStop(1, "rgba(126, 34, 206, 0)");
+  ctx.fillStyle = purpleAmbient;
+  ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
+
+  // Warm lava-orange caldera underglow rising from the lower volcanic trench
+  const magmaGlow = ctx.createRadialGradient(
     CONFIG.WIDTH * 0.5,
-    CONFIG.HEIGHT * 0.98,
-    40,
+    CONFIG.HEIGHT * 1.02,
+    50,
     CONFIG.WIDTH * 0.5,
-    CONFIG.HEIGHT * 0.85,
-    560
+    CONFIG.HEIGHT * 0.88,
+    620
   );
-  glow.addColorStop(0, CONFIG.COLORS.magmaGlow);
-  glow.addColorStop(1, "rgba(255, 87, 34, 0)");
-  ctx.fillStyle = glow;
+  magmaGlow.addColorStop(0, "rgba(255, 87, 34, 0.30)");
+  magmaGlow.addColorStop(0.45, "rgba(255, 152, 0, 0.11)");
+  magmaGlow.addColorStop(1, "rgba(255, 87, 34, 0)");
+  ctx.fillStyle = magmaGlow;
+  ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
+
+  // Subtle radial edge vignette for depth & focus
+  const vignette = ctx.createRadialGradient(
+    CONFIG.WIDTH * 0.5,
+    CONFIG.HEIGHT * 0.5,
+    CONFIG.WIDTH * 0.28,
+    CONFIG.WIDTH * 0.5,
+    CONFIG.HEIGHT * 0.5,
+    CONFIG.WIDTH * 0.68
+  );
+  vignette.addColorStop(0, "rgba(0, 0, 0, 0)");
+  vignette.addColorStop(1, "rgba(3, 5, 12, 0.52)");
+  ctx.fillStyle = vignette;
   ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
 }
 
 function drawChamberGrid() {
   const spacing = 64;
   ctx.save();
-  ctx.strokeStyle = CONFIG.COLORS.gridLine;
-  ctx.lineWidth = 1;
 
+  // Minor 64px cyan holographic grid lines
+  ctx.strokeStyle = "rgba(0, 240, 255, 0.045)";
+  ctx.lineWidth = 1;
   for (let x = spacing; x < CONFIG.WIDTH; x += spacing) {
     ctx.beginPath();
     ctx.moveTo(x, 0);
     ctx.lineTo(x, CONFIG.HEIGHT);
     ctx.stroke();
   }
-
   for (let y = spacing; y < CONFIG.HEIGHT; y += spacing) {
     ctx.beginPath();
     ctx.moveTo(0, y);
     ctx.lineTo(CONFIG.WIDTH, y);
     ctx.stroke();
   }
+
+  // Major 128px calibration grid lines & "+" intersection crosshairs
+  ctx.strokeStyle = "rgba(0, 240, 255, 0.085)";
+  for (let x = spacing * 2; x < CONFIG.WIDTH; x += spacing * 2) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, CONFIG.HEIGHT);
+    ctx.stroke();
+  }
+  for (let y = spacing * 2; y < CONFIG.HEIGHT; y += spacing * 2) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(CONFIG.WIDTH, y);
+    ctx.stroke();
+  }
+
+  ctx.strokeStyle = "rgba(0, 240, 255, 0.22)";
+  for (let x = spacing * 2; x < CONFIG.WIDTH; x += spacing * 2) {
+    for (let y = spacing * 2; y < CONFIG.HEIGHT; y += spacing * 2) {
+      ctx.beginPath();
+      ctx.moveTo(x - 4, y);
+      ctx.lineTo(x + 4, y);
+      ctx.moveTo(x, y - 4);
+      ctx.lineTo(x, y + 4);
+      ctx.stroke();
+    }
+  }
+
+  // Perimeter calibration frame ticks & corner L-brackets
+  ctx.strokeStyle = "rgba(0, 240, 255, 0.18)";
+  ctx.lineWidth = 1.5;
+  const inset = 18;
+  const bracket = 22;
+  const corners = [
+    [inset, inset, 1, 1],
+    [CONFIG.WIDTH - inset, inset, -1, 1],
+    [inset, CONFIG.HEIGHT - inset, 1, -1],
+    [CONFIG.WIDTH - inset, CONFIG.HEIGHT - inset, -1, -1],
+  ];
+  for (const [cx, cy, sx, sy] of corners) {
+    ctx.beginPath();
+    ctx.moveTo(cx + sx * bracket, cy);
+    ctx.lineTo(cx, cy);
+    ctx.lineTo(cx, cy + sy * bracket);
+    ctx.stroke();
+  }
+
+  // Subtle sector telemetry label in lower-left calibration corner
+  ctx.fillStyle = "rgba(0, 240, 255, 0.28)";
+  ctx.font = '600 10px "Segoe UI", system-ui, sans-serif';
+  ctx.textAlign = "left";
+  ctx.fillText(`FACILITY SECTOR G-0701 // CHAMBER 0${state.level}`, 28, CONFIG.HEIGHT - 24);
+
   ctx.restore();
 }
 
 function drawVolcanicSilhouette() {
+  const pulse = 0.5 + 0.5 * Math.sin(state.elapsedTime * 2.2);
   ctx.save();
-  ctx.fillStyle = "#170e10";
+
+  // 1. Far volcanic mountain range (midnight slate)
+  ctx.fillStyle = "#091022";
   ctx.beginPath();
   ctx.moveTo(0, CONFIG.HEIGHT);
-  ctx.lineTo(0, 585);
-  ctx.lineTo(220, 505);
-  ctx.lineTo(440, 565);
-  ctx.lineTo(660, 485);
-  ctx.lineTo(880, 555);
-  ctx.lineTo(1090, 490);
-  ctx.lineTo(CONFIG.WIDTH, 560);
+  ctx.lineTo(0, 470);
+  ctx.lineTo(145, 395);
+  ctx.lineTo(310, 445);
+  ctx.lineTo(495, 345);
+  ctx.lineTo(680, 430);
+  ctx.lineTo(860, 355);
+  ctx.lineTo(1065, 425);
+  ctx.lineTo(1280, 365);
   ctx.lineTo(CONFIG.WIDTH, CONFIG.HEIGHT);
   ctx.closePath();
   ctx.fill();
+
+  // 2. Futuristic research structures & geothermal cooling towers on the far ridge
+  // Left cooling tower silhouette
+  ctx.fillStyle = "#0d162c";
+  ctx.strokeStyle = "rgba(0, 240, 255, 0.22)";
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(76, 485);
+  ctx.quadraticCurveTo(96, 415, 92, 352);
+  ctx.lineTo(148, 352);
+  ctx.quadraticCurveTo(144, 415, 164, 485);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Glowing cyan thermal vent ring on left cooling tower
+  ctx.strokeStyle = `rgba(0, 240, 255, ${0.4 + pulse * 0.35})`;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(94, 354);
+  ctx.lineTo(146, 354);
+  ctx.stroke();
+
+  // Right twin research spire & cooling tower cluster
+  ctx.fillStyle = "#0d162c";
+  ctx.strokeStyle = "rgba(0, 240, 255, 0.20)";
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(1082, 495);
+  ctx.quadraticCurveTo(1100, 425, 1096, 362);
+  ctx.lineTo(1148, 362);
+  ctx.quadraticCurveTo(1144, 425, 1162, 495);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.strokeStyle = `rgba(217, 70, 239, ${0.38 + pulse * 0.3})`;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(1098, 364);
+  ctx.lineTo(1146, 364);
+  ctx.stroke();
+
+  // Central sensor mast / relay tower & structural facility block
+  ctx.fillStyle = "#0b1326";
+  ctx.fillRect(622, 368, 36, 95);
+  ctx.strokeStyle = "rgba(0, 240, 255, 0.25)";
+  ctx.strokeRect(622, 368, 36, 95);
+
+  ctx.strokeStyle = "rgba(148, 163, 184, 0.35)";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(640, 368);
+  ctx.lineTo(640, 315);
+  ctx.moveTo(860, 355);
+  ctx.lineTo(860, 308);
+  ctx.stroke();
+
+  // Blinking facility beacon LEDs
+  const beaconAlpha = 0.35 + 0.65 * Math.abs(Math.sin(state.elapsedTime * 3));
+  ctx.fillStyle = `rgba(0, 240, 255, ${beaconAlpha})`;
+  ctx.beginPath();
+  ctx.arc(640, 313, 2.6, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = `rgba(255, 87, 34, ${beaconAlpha})`;
+  ctx.beginPath();
+  ctx.arc(860, 306, 2.6, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 3. Foreground obsidian-slate volcanic ridge (translucent over bottom deck for grid depth)
+  const ridgeGrad = ctx.createLinearGradient(0, 465, 0, CONFIG.HEIGHT);
+  ridgeGrad.addColorStop(0, "rgba(13, 19, 36, 0.92)");
+  ridgeGrad.addColorStop(1, "rgba(16, 12, 24, 0.78)");
+  ctx.fillStyle = ridgeGrad;
+  ctx.beginPath();
+  ctx.moveTo(0, CONFIG.HEIGHT);
+  ctx.lineTo(0, 565);
+  ctx.lineTo(190, 490);
+  ctx.lineTo(385, 545);
+  ctx.lineTo(595, 470);
+  ctx.lineTo(815, 538);
+  ctx.lineTo(1035, 476);
+  ctx.lineTo(CONFIG.WIDTH, 545);
+  ctx.lineTo(CONFIG.WIDTH, CONFIG.HEIGHT);
+  ctx.closePath();
+  ctx.fill();
+
+  // Subtle neon rim highlight along foreground volcanic ridge edge
+  ctx.strokeStyle = "rgba(0, 240, 255, 0.14)";
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.moveTo(0, 565);
+  ctx.lineTo(190, 490);
+  ctx.lineTo(385, 545);
+  ctx.lineTo(595, 470);
+  ctx.lineTo(815, 538);
+  ctx.lineTo(1035, 476);
+  ctx.lineTo(CONFIG.WIDTH, 545);
+  ctx.stroke();
+
+  // 4. Glowing volcanic lava cracks embedded in the ridge slopes
+  const lavaCracks = [
+    [
+      [190, 492],
+      [172, 535],
+      [195, 578],
+      [166, 628],
+    ],
+    [
+      [595, 472],
+      [614, 520],
+      [588, 566],
+      [618, 616],
+    ],
+    [
+      [1035, 478],
+      [1018, 528],
+      [1042, 575],
+      [1025, 624],
+    ],
+  ];
+
+  const crackPulse = 0.65 + 0.35 * Math.sin(state.elapsedTime * 3.2);
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+
+  for (const pts of lavaCracks) {
+    // Outer lava heat bloom
+    ctx.strokeStyle = `rgba(255, 87, 34, ${0.34 * crackPulse})`;
+    ctx.lineWidth = 7;
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+    ctx.stroke();
+
+    // Inner bright molten gold-orange vein
+    ctx.strokeStyle = `rgba(255, 195, 90, ${0.72 * crackPulse})`;
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+  }
+
   ctx.restore();
 }
 
@@ -733,36 +1144,86 @@ function drawBasaltVents() {
 
 function drawCollectorTrack() {
   const { startX, endX, y } = CONFIG.COLLECTOR;
+  const pulse = 0.5 + 0.5 * Math.sin(state.elapsedTime * 3.5);
+  const isLit = state.collector.isIlluminated;
+
   ctx.save();
 
-  // Outer carved stone rail
-  ctx.strokeStyle = CONFIG.COLORS.basaltRim;
-  ctx.lineWidth = 10;
+  // Subtle recessed facility shadow beneath the maglev rail
+  ctx.strokeStyle = "rgba(3, 6, 16, 0.72)";
+  ctx.lineWidth = 18;
   ctx.lineCap = "round";
   ctx.beginPath();
   ctx.moveTo(startX, y);
   ctx.lineTo(endX, y);
   ctx.stroke();
 
-  // Inner ember guideline
-  ctx.strokeStyle = "rgba(255, 152, 0, 0.25)";
-  ctx.lineWidth = 2;
-  ctx.setLineDash([8, 8]);
+  // Outer dark titanium maglev housing
+  const railGrad = ctx.createLinearGradient(0, y - 7, 0, y + 7);
+  railGrad.addColorStop(0, "#1c2b4a");
+  railGrad.addColorStop(0.5, "#0a1124");
+  railGrad.addColorStop(1, "#16223d");
+  ctx.strokeStyle = railGrad;
+  ctx.lineWidth = 12;
   ctx.beginPath();
   ctx.moveTo(startX, y);
   ctx.lineTo(endX, y);
   ctx.stroke();
+
+  // Metallic upper & lower guide rails
+  ctx.strokeStyle = "rgba(148, 163, 184, 0.34)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(startX + 12, y - 5.5);
+  ctx.lineTo(endX - 12, y - 5.5);
+  ctx.moveTo(startX + 12, y + 5.5);
+  ctx.lineTo(endX - 12, y + 5.5);
+  ctx.stroke();
+
+  // Calibration tick notches along the research rail
+  ctx.strokeStyle = "rgba(0, 240, 255, 0.24)";
+  ctx.lineWidth = 1;
+  for (let tx = startX + 30; tx < endX - 20; tx += 45) {
+    ctx.beginPath();
+    ctx.moveTo(tx, y - 4);
+    ctx.lineTo(tx, y + 4);
+    ctx.stroke();
+  }
+
+  // Central neon-cyan energy conduit (shifts brighter & animated when illuminated)
+  ctx.strokeStyle = isLit
+    ? `rgba(255, 209, 102, ${0.45 + pulse * 0.35})`
+    : "rgba(0, 240, 255, 0.36)";
+  ctx.lineWidth = 2.5;
+  ctx.setLineDash([12, 8]);
+  ctx.lineDashOffset = -state.elapsedTime * (isLit ? 46 : 18);
+  ctx.beginPath();
+  ctx.moveTo(startX + 12, y);
+  ctx.lineTo(endX - 12, y);
+  ctx.stroke();
   ctx.setLineDash([]);
 
-  // Path endpoint pylons
+  // Endpoint cybernetic docking pylons
   for (const px of [startX, endX]) {
-    ctx.fillStyle = CONFIG.COLORS.basaltDark;
-    ctx.strokeStyle = CONFIG.COLORS.bronze;
+    ctx.fillStyle = "#080f20";
+    ctx.strokeStyle = "#38bdf8";
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.arc(px, y, 10, 0, Math.PI * 2);
+    ctx.roundRect(px - 11, y - 13, 22, 26, 5);
     ctx.fill();
     ctx.stroke();
+
+    // Inner purple & cyan docking core
+    ctx.strokeStyle = "rgba(192, 38, 211, 0.55)";
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(px, y, 6.5, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.fillStyle = isLit ? "#ffd166" : "#00f0ff";
+    ctx.beginPath();
+    ctx.arc(px, y, 3, 0, Math.PI * 2);
+    ctx.fill();
   }
 
   ctx.restore();
@@ -845,38 +1306,66 @@ function drawHeliostatMount() {
   const { x, y, angle, isPlayerNear, isInteracting } = state.mirror;
   const halfLen = CONFIG.MIRROR.length / 2;
   const pulse = 0.5 + 0.5 * Math.sin(state.elapsedTime * 4.5);
+  const ringY = y + 10;
 
   ctx.save();
 
-  // Proximity / active interaction zone ring around the mount (always faintly visible)
+  const interactRadius = isInteracting
+    ? getMirrorDisengageRadius()
+    : getMirrorInteractRadius();
+
+  // 1. Segmented cyan / solar-gold cyber-reticle interaction zone ring
   ctx.save();
   ctx.strokeStyle = isInteracting
-    ? `rgba(255, 209, 102, ${0.62 + pulse * 0.32})`
+    ? `rgba(255, 209, 102, ${0.65 + pulse * 0.30})`
     : isPlayerNear
-      ? "rgba(255, 152, 0, 0.58)"
-      : "rgba(255, 152, 0, 0.16)";
+      ? "rgba(0, 240, 255, 0.65)"
+      : "rgba(0, 240, 255, 0.18)";
   ctx.fillStyle = isInteracting
-    ? "rgba(255, 168, 40, 0.14)"
+    ? "rgba(255, 209, 102, 0.08)"
     : isPlayerNear
-      ? "rgba(255, 152, 0, 0.06)"
-      : "rgba(255, 152, 0, 0.015)";
-  ctx.lineWidth = isInteracting ? 2.5 : 1.5;
-  if (!isInteracting) {
-    ctx.setLineDash([8, 6]);
-  }
+      ? "rgba(0, 240, 255, 0.05)"
+      : "rgba(0, 240, 255, 0.015)";
+  ctx.lineWidth = isInteracting ? 2.2 : 1.4;
+  ctx.setLineDash(isInteracting ? [24, 10] : [10, 8]);
+  ctx.lineDashOffset = isInteracting ? -state.elapsedTime * 20 : 0;
   ctx.beginPath();
-  ctx.arc(x, y + 10, CONFIG.MIRROR.interactRadius, 0, Math.PI * 2);
+  ctx.arc(x, ringY, interactRadius, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Cardinal calibration ticks on the interaction perimeter
+  ctx.strokeStyle = isInteracting
+    ? "rgba(0, 240, 255, 0.85)"
+    : isPlayerNear
+      ? "rgba(103, 232, 249, 0.72)"
+      : "rgba(0, 240, 255, 0.25)";
+  ctx.lineWidth = 2;
+  const r = interactRadius;
+  for (let i = 0; i < 4; i++) {
+    const a = (i * Math.PI) / 2;
+    ctx.beginPath();
+    ctx.moveTo(x + Math.cos(a) * (r - 6), ringY + Math.sin(a) * (r - 6));
+    ctx.lineTo(x + Math.cos(a) * (r + 5), ringY + Math.sin(a) * (r + 5));
+    ctx.stroke();
+  }
   ctx.restore();
 
-  // Visual energy tether between player and mirror pivot when actively interacting
+  // 2. Glowing neon-cyan optical control tether when interaction is active
   if (isInteracting) {
     ctx.save();
-    ctx.strokeStyle = "rgba(255, 209, 102, 0.48)";
-    ctx.lineWidth = 3;
-    ctx.setLineDash([6, 6]);
-    ctx.lineDashOffset = -state.elapsedTime * 28;
+    ctx.strokeStyle = "rgba(0, 240, 255, 0.26)";
+    ctx.lineWidth = 7;
+    ctx.beginPath();
+    ctx.moveTo(state.player.x, state.player.y);
+    ctx.lineTo(x, y + 4);
+    ctx.stroke();
+
+    ctx.strokeStyle = "#67e8f9";
+    ctx.lineWidth = 2.2;
+    ctx.setLineDash([7, 6]);
+    ctx.lineDashOffset = -state.elapsedTime * 34;
     ctx.beginPath();
     ctx.moveTo(state.player.x, state.player.y);
     ctx.lineTo(x, y + 4);
@@ -884,90 +1373,149 @@ function drawHeliostatMount() {
     ctx.restore();
   }
 
-  // Basalt stone pedestal base
-  ctx.fillStyle = isInteracting ? "#331f1c" : "#241819";
-  ctx.strokeStyle = isInteracting
-    ? CONFIG.COLORS.gold
-    : isPlayerNear
-      ? CONFIG.COLORS.ember
-      : CONFIG.COLORS.basaltRim;
-  ctx.lineWidth = isInteracting ? 2.5 : 2;
+  // 3. Hydraulic metallic pedestal base (obsidian-navy & brushed alloy)
+  const pedGrad = ctx.createLinearGradient(x - 46, y + 14, x + 46, y + 66);
+  pedGrad.addColorStop(0, "#152340");
+  pedGrad.addColorStop(0.5, "#0a1124");
+  pedGrad.addColorStop(1, "#070c1a");
+
+  // Lower anchor plate
+  ctx.fillStyle = "#080e1d";
+  ctx.strokeStyle = isInteracting ? "#ffd166" : "rgba(0, 240, 255, 0.4)";
+  ctx.lineWidth = 1.5;
   ctx.beginPath();
-  ctx.moveTo(x - 46, y + 66);
-  ctx.lineTo(x - 28, y + 14);
-  ctx.lineTo(x + 28, y + 14);
-  ctx.lineTo(x + 46, y + 66);
+  ctx.roundRect(x - 52, y + 58, 104, 11, 3);
+  ctx.fill();
+  ctx.stroke();
+
+  // Main angled chassis
+  ctx.fillStyle = pedGrad;
+  ctx.strokeStyle = isInteracting
+    ? "#ffd166"
+    : isPlayerNear
+      ? "#00f0ff"
+      : "rgba(56, 189, 248, 0.45)";
+  ctx.lineWidth = isInteracting ? 2.2 : 1.8;
+  ctx.beginPath();
+  ctx.moveTo(x - 44, y + 60);
+  ctx.lineTo(x - 27, y + 14);
+  ctx.lineTo(x + 27, y + 14);
+  ctx.lineTo(x + 44, y + 60);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
 
-  // Rotating mirror assembly
+  // Twin hydraulic support pistons & cyan/purple status core on pedestal
+  ctx.strokeStyle = "rgba(148, 163, 184, 0.42)";
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(x - 28, y + 56);
+  ctx.lineTo(x - 18, y + 20);
+  ctx.moveTo(x + 28, y + 56);
+  ctx.lineTo(x + 18, y + 20);
+  ctx.stroke();
+
+  ctx.fillStyle = isInteracting ? "#ffd166" : isPlayerNear ? "#00f0ff" : "#c026d3";
+  ctx.beginPath();
+  ctx.roundRect(x - 10, y + 34, 20, 6, 3);
+  ctx.fill();
+
+  // 4. Rotating futuristic optical mirror assembly
   ctx.save();
   ctx.translate(x, y);
   ctx.rotate(angle);
 
-  // Heavy bronze backing frame
-  ctx.fillStyle = CONFIG.COLORS.bronze;
-  ctx.strokeStyle = isInteracting ? CONFIG.COLORS.gold : "#4d2c16";
-  ctx.lineWidth = isInteracting ? 2.5 : 2;
+  // Titanium emitter cradle & neon edge trim
+  const frameGrad = ctx.createLinearGradient(-halfLen, 0, halfLen, 0);
+  frameGrad.addColorStop(0, "#101a33");
+  frameGrad.addColorStop(0.5, "#233559");
+  frameGrad.addColorStop(1, "#101a33");
+  ctx.fillStyle = frameGrad;
+  ctx.strokeStyle = isInteracting ? "#ffd166" : "#00f0ff";
+  ctx.lineWidth = isInteracting ? 2.2 : 1.7;
   ctx.beginPath();
-  ctx.roundRect(-halfLen, -2, CONFIG.MIRROR.length, 13, 5);
+  ctx.roundRect(-halfLen, -2, CONFIG.MIRROR.length, 14, 4);
   ctx.fill();
   ctx.stroke();
 
-  // Reflective solar-crystal mirror surface (top edge)
+  // Side emitter clamp fins (electric purple & alloy)
+  ctx.fillStyle = "#1e293b";
+  ctx.strokeStyle = isInteracting ? "#00f0ff" : "#c026d3";
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.roundRect(-halfLen - 4, -5, 10, 18, 2);
+  ctx.roundRect(halfLen - 6, -5, 10, 18, 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // High-specular optical solar-deflector face (top reflective edge)
   const mirrorGrad = ctx.createLinearGradient(-halfLen, 0, halfLen, 0);
-  mirrorGrad.addColorStop(0, "#d8b467");
-  mirrorGrad.addColorStop(0.5, "#fff6d6");
-  mirrorGrad.addColorStop(1, "#d8b467");
+  mirrorGrad.addColorStop(0, "#38bdf8");
+  mirrorGrad.addColorStop(0.28, "#e0f2fe");
+  mirrorGrad.addColorStop(0.5, "#fffbeb");
+  mirrorGrad.addColorStop(0.72, "#ffd166");
+  mirrorGrad.addColorStop(1, "#38bdf8");
   ctx.fillStyle = mirrorGrad;
   ctx.beginPath();
-  ctx.roundRect(-halfLen + 4, -8, CONFIG.MIRROR.length - 8, 7, 3);
+  ctx.roundRect(-halfLen + 6, -8, CONFIG.MIRROR.length - 12, 7, 3);
   ctx.fill();
 
-  // Pivot hub
-  ctx.fillStyle = isInteracting ? CONFIG.COLORS.sunCore : CONFIG.COLORS.gold;
-  ctx.strokeStyle = "#3b2314";
+  // Central optical gimbal hub
+  const hubGlow = ctx.createRadialGradient(0, 4, 2, 0, 4, 16);
+  hubGlow.addColorStop(0, isInteracting ? "rgba(255, 209, 102, 0.9)" : "rgba(0, 240, 255, 0.7)");
+  hubGlow.addColorStop(1, "rgba(0, 240, 255, 0)");
+  ctx.fillStyle = hubGlow;
+  ctx.beginPath();
+  ctx.arc(0, 4, 16, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = "#081022";
+  ctx.strokeStyle = isInteracting ? "#ffd166" : "#00f0ff";
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.arc(0, 4, isInteracting ? 9.5 : 8, 0, Math.PI * 2);
+  ctx.arc(0, 4, isInteracting ? 10 : 8.5, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
+
+  ctx.fillStyle = isInteracting ? "#fffbeb" : "#67e8f9";
+  ctx.beginPath();
+  ctx.arc(0, 4, 4, 0, Math.PI * 2);
+  ctx.fill();
   ctx.restore();
 
-  // Control / angle label beneath pedestal
-  ctx.fillStyle = isInteracting ? CONFIG.COLORS.gold : CONFIG.COLORS.textMuted;
-  ctx.font = '600 13px "Segoe UI", system-ui, sans-serif';
+  // 5. Telemetry label beneath pedestal
+  ctx.fillStyle = isInteracting ? "#ffd166" : "#9fb7d3";
+  ctx.font = '600 12px "Cascadia Mono", "Consolas", "Segoe UI", monospace';
   ctx.textAlign = "center";
   const deg = Math.round((angle * 180) / Math.PI);
   const label = isInteracting
-    ? `HELIOSTAT ACTIVE (${deg >= 0 ? "+" : ""}${deg}°)  •  A / D`
+    ? `HELIOSTAT ACTIVE (${deg >= 0 ? "+" : ""}${deg}°) • A / D`
     : `HELIOSTAT MOUNT (${deg >= 0 ? "+" : ""}${deg}°)`;
-  ctx.fillText(label, x, y + 88);
+  ctx.fillText(label, x, y + 90);
 
-  // Floating interaction hint / active badge near the mount
+  // 6. Floating cyberpunk interaction prompt pill
   if (isInteracting || isPlayerNear) {
     const promptText = isInteracting
       ? "ACTIVE  •  A / D: Rotate  •  E: Exit"
       : "E – Interact";
     ctx.font = '600 13px "Segoe UI", system-ui, sans-serif';
     const textWidth = ctx.measureText(promptText).width;
-    const pillW = textWidth + 28;
+    const pillW = textWidth + 30;
     const pillH = 28;
     const pillX = x - pillW / 2;
     const pillY = y - 78;
 
     ctx.fillStyle = isInteracting
-      ? "rgba(44, 24, 14, 0.94)"
-      : "rgba(22, 15, 17, 0.92)";
-    ctx.strokeStyle = isInteracting ? CONFIG.COLORS.gold : CONFIG.COLORS.ember;
-    ctx.lineWidth = 1.5;
+      ? "rgba(10, 17, 36, 0.95)"
+      : "rgba(6, 12, 26, 0.94)";
+    ctx.strokeStyle = isInteracting ? "#ffd166" : "#00f0ff";
+    ctx.lineWidth = 1.6;
     ctx.beginPath();
-    ctx.roundRect(pillX, pillY, pillW, pillH, 14);
+    ctx.roundRect(pillX, pillY, pillW, pillH, 7);
     ctx.fill();
     ctx.stroke();
 
-    ctx.fillStyle = isInteracting ? CONFIG.COLORS.gold : CONFIG.COLORS.textLight;
+    ctx.fillStyle = isInteracting ? "#ffd166" : "#eef6ff";
     ctx.fillText(promptText, x, pillY + 18.5);
   }
 
@@ -981,154 +1529,484 @@ function drawCollector() {
 
   ctx.save();
 
-  // Bright aura halo when receiving sunlight
+  // 1. Bright solar-gold & lava-orange aura halo when illuminated
   if (isIlluminated) {
-    const aura = ctx.createRadialGradient(x, y, r * 0.4, x, y, r * 2.4 + pulse * 10);
-    aura.addColorStop(0, "rgba(255, 244, 204, 0.85)");
-    aura.addColorStop(0.45, "rgba(255, 168, 40, 0.45)");
+    const aura = ctx.createRadialGradient(x, y, r * 0.35, x, y, r * 2.5 + pulse * 10);
+    aura.addColorStop(0, "rgba(255, 244, 204, 0.88)");
+    aura.addColorStop(0.42, "rgba(255, 180, 48, 0.48)");
+    aura.addColorStop(0.72, "rgba(255, 87, 34, 0.22)");
     aura.addColorStop(1, "rgba(255, 87, 34, 0)");
 
     ctx.fillStyle = aura;
     ctx.beginPath();
-    ctx.arc(x, y, r * 2.7, 0, Math.PI * 2);
+    ctx.arc(x, y, r * 2.8, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  // Outer collector stone/bronze housing
-  ctx.fillStyle = isIlluminated ? "#4b2814" : "#221618";
-  ctx.strokeStyle = isIlluminated ? CONFIG.COLORS.gold : CONFIG.COLORS.basaltRim;
-  ctx.lineWidth = isIlluminated ? 4 : 3;
+  // 2. Rotating outer telemetry stabilizer arcs (fast gold when illuminated, slow cyan standby)
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(state.elapsedTime * (isIlluminated ? 2.4 : 0.6));
+  ctx.strokeStyle = isIlluminated ? "#ffd166" : "rgba(0, 240, 255, 0.48)";
+  ctx.lineWidth = isIlluminated ? 2.6 : 1.6;
+  for (let i = 0; i < 4; i++) {
+    const startA = i * (Math.PI / 2) + 0.22;
+    ctx.beginPath();
+    ctx.arc(0, 0, r + 6, startA, startA + Math.PI / 2 - 0.44);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // 3. Four metallic geothermal containment clamps around the housing
+  ctx.save();
+  ctx.translate(x, y);
+  for (let i = 0; i < 4; i++) {
+    ctx.save();
+    ctx.rotate((i * Math.PI) / 2 + Math.PI / 4);
+    ctx.fillStyle = "#16233d";
+    ctx.strokeStyle = isIlluminated ? "#ffd166" : "#38bdf8";
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.roundRect(-4, -r - 4, 8, 9, 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore();
+
+  // 4. Outer dark titanium & midnight-navy collector housing
+  const shellGrad = ctx.createRadialGradient(x - 6, y - 6, 4, x, y, r);
+  shellGrad.addColorStop(0, isIlluminated ? "#3c2918" : "#1a2847");
+  shellGrad.addColorStop(1, isIlluminated ? "#1f1210" : "#080f20");
+  ctx.fillStyle = shellGrad;
+  ctx.strokeStyle = isIlluminated ? "#ffd166" : "#00f0ff";
+  ctx.lineWidth = isIlluminated ? 3.2 : 2.2;
   ctx.beginPath();
   ctx.arc(x, y, r, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
 
-  // Inner crystal core
-  const coreGrad = ctx.createRadialGradient(x, y, 4, x, y, r - 6);
+  // Inner electric-purple / cyan containment collar
+  ctx.strokeStyle = isIlluminated ? "rgba(255, 152, 0, 0.75)" : "rgba(192, 38, 211, 0.55)";
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.arc(x, y, r - 6, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // 5. Inner energy containment crystal core
+  const coreGrad = ctx.createRadialGradient(x, y, 2, x, y, r - 9);
   if (isIlluminated) {
     coreGrad.addColorStop(0, "#ffffff");
-    coreGrad.addColorStop(0.45, CONFIG.COLORS.gold);
-    coreGrad.addColorStop(1, CONFIG.COLORS.magma);
+    coreGrad.addColorStop(0.45, "#ffd166");
+    coreGrad.addColorStop(0.82, "#ff5722");
+    coreGrad.addColorStop(1, "#7c1d0c");
   } else {
-    coreGrad.addColorStop(0, "#6b3828");
-    coreGrad.addColorStop(1, "#1e1214");
+    coreGrad.addColorStop(0, "#38bdf8");
+    coreGrad.addColorStop(0.4, "#0f2744");
+    coreGrad.addColorStop(1, "#050914");
   }
 
   ctx.fillStyle = coreGrad;
   ctx.beginPath();
-  ctx.arc(x, y, r - 8, 0, Math.PI * 2);
+  ctx.arc(x, y, r - 9, 0, Math.PI * 2);
   ctx.fill();
 
-  // Impact flare where the sunlight beam strikes the collector
+  // 6. Impact flare where the sunlight beam strikes the collector
   if (isIlluminated && hitPoint) {
-    ctx.fillStyle = "rgba(255, 250, 220, 0.9)";
+    const flareR = 7 + pulse * 3.5;
+    ctx.fillStyle = "rgba(255, 250, 224, 0.95)";
     ctx.beginPath();
-    ctx.arc(hitPoint.x, hitPoint.y, 7 + pulse * 3, 0, Math.PI * 2);
+    ctx.arc(hitPoint.x, hitPoint.y, flareR, 0, Math.PI * 2);
     ctx.fill();
+
+    ctx.strokeStyle = "rgba(0, 240, 255, 0.7)";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(hitPoint.x, hitPoint.y, flareR + 4, 0, Math.PI * 2);
+    ctx.stroke();
   }
 
-  // Collector status label
+  // 7. High-contrast status label above collector
   ctx.textAlign = "center";
-  ctx.font = '600 13px "Segoe UI", system-ui, sans-serif';
-  ctx.fillStyle = isIlluminated ? CONFIG.COLORS.gold : CONFIG.COLORS.textMuted;
+  ctx.font = '700 12px "Segoe UI", system-ui, sans-serif';
+  ctx.fillStyle = isIlluminated ? "#ffd166" : "#9fb7d3";
   ctx.fillText(
     isIlluminated ? "RECEIVING SUNLIGHT!" : "SOLAR COLLECTOR",
     x,
-    y - r - 14
+    y - r - 16
   );
 
   ctx.restore();
+}
+
+/**
+ * Shared futuristic explorer armor silhouette used by both the player (titanium + cyan)
+ * and the 3-second delayed shadow hazard (void + electric purple neon).
+ */
+function drawExplorerArmor(palette, facingX, facingY, isMoving, pulse, strideTime) {
+  const legSwing = isMoving ? Math.sin(strideTime * 2.4) * 3 : 0;
+
+  // Soft back aura
+  const aura = ctx.createRadialGradient(0, 0, 4, 0, 0, 36 + (isMoving ? 4 : 0));
+  aura.addColorStop(0, palette.auraInner);
+  aura.addColorStop(0.55, palette.auraMid);
+  aura.addColorStop(1, palette.auraOuter);
+  ctx.fillStyle = aura;
+  ctx.beginPath();
+  ctx.arc(0, 0, 40, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Articulated armored greaves / boots
+  ctx.fillStyle = palette.armorDark;
+  ctx.strokeStyle = palette.seamColor;
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.roundRect(-8, 12 + legSwing * 0.4, 6, 8, 2);
+  ctx.roundRect(2, 12 - legSwing * 0.4, 6, 8, 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Main beveled titanium torso & flared armored coat/pauldrons
+  const armorGrad = ctx.createLinearGradient(-16, -6, 16, 16);
+  armorGrad.addColorStop(0, palette.armorLight);
+  armorGrad.addColorStop(0.5, palette.armorMid);
+  armorGrad.addColorStop(1, palette.armorDark);
+
+  ctx.fillStyle = armorGrad;
+  ctx.beginPath();
+  ctx.moveTo(-11, 15);
+  ctx.lineTo(-14, 3);
+  ctx.lineTo(-16, -3);
+  ctx.lineTo(-9, -7);
+  ctx.lineTo(9, -7);
+  ctx.lineTo(16, -3);
+  ctx.lineTo(14, 3);
+  ctx.lineTo(11, 15);
+  ctx.closePath();
+
+  if (palette.outerGlowStroke) {
+    ctx.strokeStyle = palette.outerGlowStroke;
+    ctx.lineWidth = 5.5;
+    ctx.stroke();
+  }
+  ctx.fill();
+
+  // Crisp neon armor outline
+  ctx.strokeStyle = palette.outlineColor;
+  ctx.lineWidth = 1.8;
+  ctx.stroke();
+
+  // Neon armor seam lines (shoulder plates & waist trim)
+  ctx.strokeStyle = palette.seamColor;
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.moveTo(-14, -1);
+  ctx.lineTo(-6, 3);
+  ctx.lineTo(-8, 13);
+  ctx.moveTo(14, -1);
+  ctx.lineTo(6, 3);
+  ctx.lineTo(8, 13);
+  ctx.moveTo(-9, 10);
+  ctx.lineTo(9, 10);
+  ctx.stroke();
+
+  // Glowing chest power core
+  const coreRadius = 3.6 + pulse * 0.8;
+  const coreGlow = ctx.createRadialGradient(0, 3, 0.5, 0, 3, 9 + pulse * 2);
+  coreGlow.addColorStop(0, palette.coreBright);
+  coreGlow.addColorStop(0.45, palette.seamColor);
+  coreGlow.addColorStop(1, palette.auraOuter);
+  ctx.fillStyle = coreGlow;
+  ctx.beginPath();
+  ctx.arc(0, 3, 10, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = palette.coreBright;
+  ctx.beginPath();
+  ctx.arc(0, 3, coreRadius, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Futuristic tech helmet
+  ctx.fillStyle = palette.armorLight;
+  ctx.beginPath();
+  ctx.arc(0, -12, 11.5, 0, Math.PI * 2);
+  if (palette.outerGlowStroke) {
+    ctx.strokeStyle = palette.outerGlowStroke;
+    ctx.lineWidth = 5;
+    ctx.stroke();
+  }
+  ctx.fill();
+  ctx.strokeStyle = palette.outlineColor;
+  ctx.lineWidth = 1.8;
+  ctx.stroke();
+
+  // Curved glowing visor oriented subtly toward facing direction
+  const vx = facingX * 3.2;
+  const vy = facingY * 1.8;
+
+  // Recessed dark visor housing
+  ctx.fillStyle = "#05070d";
+  ctx.beginPath();
+  ctx.moveTo(-8 + vx * 0.45, -13 + vy * 0.45);
+  ctx.quadraticCurveTo(vx * 0.5, -16.5 + vy * 0.45, 8 + vx * 0.45, -13 + vy * 0.45);
+  ctx.quadraticCurveTo(vx * 0.5, -8.5 + vy * 0.45, -8 + vx * 0.45, -13 + vy * 0.45);
+  ctx.closePath();
+  ctx.fill();
+
+  // Outer neon visor bloom
+  ctx.lineCap = "round";
+  ctx.strokeStyle = palette.visorGlow;
+  ctx.lineWidth = 4.6;
+  ctx.beginPath();
+  ctx.moveTo(-6.5 + vx * 0.65, -12.5 + vy * 0.65);
+  ctx.quadraticCurveTo(vx * 0.75, -10.2 + vy * 0.65, 6.5 + vx * 0.65, -12.5 + vy * 0.65);
+  ctx.stroke();
+
+  // Bright inner curved visor slit
+  ctx.strokeStyle = palette.visorCore;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(-6 + vx * 0.65, -12.5 + vy * 0.65);
+  ctx.quadraticCurveTo(vx * 0.75, -10.2 + vy * 0.65, 6 + vx * 0.65, -12.5 + vy * 0.65);
+  ctx.stroke();
+}
+
+function drawShadowHazard() {
+  const s = state.shadow;
+  if (!s.enabled) return;
+
+  ctx.save();
+
+  // Before 3.0s elapses, show a cyberpunk purple summoning ring at the origin point
+  if (!s.isActive) {
+    const remaining = Math.max(0, CONFIG.SHADOW.delaySeconds - state.elapsedTime);
+    const progress = Math.min(1, state.elapsedTime / CONFIG.SHADOW.delaySeconds);
+    const pulse = 0.5 + 0.5 * Math.sin(state.elapsedTime * 8);
+
+    ctx.strokeStyle = `rgba(217, 70, 239, ${0.35 + pulse * 0.35})`;
+    ctx.lineWidth = 2.5;
+    ctx.setLineDash([6, 5]);
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, 24, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Countdown progress arc
+    ctx.strokeStyle = "#e879f9";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, 29, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * progress);
+    ctx.stroke();
+
+    ctx.textAlign = "center";
+    ctx.font = '600 11px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = "#f0abfc";
+    ctx.fillText(`SHADOW IN ${remaining.toFixed(1)}s`, s.x, s.y + 44);
+
+    ctx.restore();
+    return;
+  }
+
+  // 1. Fading cyberpunk purple neon afterimage trail behind the shadow
+  for (const node of s.trail) {
+    const alpha = Math.max(0, node.alpha);
+
+    ctx.globalAlpha = alpha * 0.32;
+    ctx.fillStyle = "#7e22ce";
+    ctx.beginPath();
+    ctx.ellipse(node.x, node.y + 3, 14, 18, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.globalAlpha = alpha * 0.72;
+    ctx.strokeStyle = "#e879f9";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(node.x, node.y - 12, 10, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+
+  // 2. Ground neon ring beneath shadow
+  const pulse = 0.5 + 0.5 * Math.sin(state.elapsedTime * 7);
+  ctx.fillStyle = "rgba(24, 6, 40, 0.58)";
+  ctx.beginPath();
+  ctx.ellipse(s.x, s.y + 22, 17, 6.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = `rgba(217, 70, 239, ${0.55 + pulse * 0.35})`;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.ellipse(s.x, s.y + 22, 22, 8.5, 0, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // 3. Matching armored shadow silhouette with dark purple neon outlines & visor
+  const bob = Math.sin(s.strideTime * 2.4) * 2.4;
+  ctx.translate(s.x, s.y + bob);
+
+  drawExplorerArmor(
+    {
+      armorLight: "#120621",
+      armorMid: "#0b0414",
+      armorDark: "#06020b",
+      outlineColor: "#e879f9",
+      outerGlowStroke: "rgba(192, 38, 211, 0.45)",
+      seamColor: "#c026d3",
+      coreBright: "#f5d0fe",
+      visorGlow: "rgba(217, 70, 239, 0.85)",
+      visorCore: "#fae8ff",
+      auraInner: "rgba(192, 38, 211, 0.46)",
+      auraMid: "rgba(147, 51, 234, 0.24)",
+      auraOuter: "rgba(88, 28, 135, 0)",
+    },
+    s.facingX,
+    s.facingY,
+    true,
+    pulse,
+    s.strideTime
+  );
+
+  // Label above shadow
+  ctx.textAlign = "center";
+  ctx.font = '600 11px "Segoe UI", system-ui, sans-serif';
+  ctx.fillStyle = "#f0abfc";
+  ctx.fillText("3s SHADOW", 0, -30);
+
+  ctx.restore();
+}
+
+function drawPlayerShadowWarning(p, prox) {
+  if (!prox.active || prox.stage === "safe") return;
+
+  const pulseFreq = prox.stage === "critical" ? 12 : prox.stage === "approaching" ? 7 : 4;
+  const pulse = 0.5 + 0.5 * Math.sin(state.elapsedTime * pulseFreq);
+  const d = prox.danger;
+
+  // Graduated electric-purple warning aura behind the explorer
+  const auraRadius = 40 + d * 18 + pulse * 4;
+  const aura = ctx.createRadialGradient(p.x, p.y, 10, p.x, p.y, auraRadius);
+  aura.addColorStop(0, `rgba(192, 38, 211, ${(0.16 + d * 0.28).toFixed(3)})`);
+  aura.addColorStop(0.6, `rgba(217, 70, 239, ${(0.08 + d * 0.16).toFixed(3)})`);
+  aura.addColorStop(1, "rgba(168, 85, 247, 0)");
+  ctx.fillStyle = aura;
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, auraRadius, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Outer perimeter pulse ring(s) around player
+  const baseAlpha = 0.28 + d * 0.52 + pulse * 0.14;
+  ctx.strokeStyle = `rgba(232, 121, 249, ${Math.min(0.95, baseAlpha).toFixed(3)})`;
+  ctx.lineWidth = prox.stage === "critical" ? 2.4 : 1.6;
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, 28 + pulse * 2.5, 0, Math.PI * 2);
+  ctx.stroke();
+
+  if (prox.stage === "critical") {
+    ctx.strokeStyle = `rgba(245, 208, 254, ${(0.45 + pulse * 0.4).toFixed(3)})`;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 35 + pulse * 4, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // Directional chevron orbiting outside the player pointing toward the shadow
+  const chevronRadius = prox.stage === "critical" ? 41 : 37;
+  const tipX = p.x + Math.cos(prox.angle) * (chevronRadius + 6);
+  const tipY = p.y + Math.sin(prox.angle) * (chevronRadius + 6);
+  const wingSpread = 0.34;
+  const leftX = p.x + Math.cos(prox.angle - wingSpread) * (chevronRadius - 3);
+  const leftY = p.y + Math.sin(prox.angle - wingSpread) * (chevronRadius - 3);
+  const rightX = p.x + Math.cos(prox.angle + wingSpread) * (chevronRadius - 3);
+  const rightY = p.y + Math.sin(prox.angle + wingSpread) * (chevronRadius - 3);
+
+  ctx.strokeStyle = prox.stage === "critical" ? "#fae8ff" : "#e879f9";
+  ctx.lineWidth = prox.stage === "critical" ? 3 : 2.2;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.beginPath();
+  ctx.moveTo(leftX, leftY);
+  ctx.lineTo(tipX, tipY);
+  ctx.lineTo(rightX, rightY);
+  ctx.stroke();
 }
 
 function drawPlayer() {
   const p = state.player;
   const speed = Math.hypot(p.vx, p.vy);
   const isMoving = speed > 18;
-  const bob = isMoving ? Math.sin(p.strideTime * 2.4) * 2.6 : Math.sin(state.elapsedTime * 2.5) * 1.1;
+  const bob = isMoving ? Math.sin(p.strideTime * 2.4) * 2.4 : Math.sin(state.elapsedTime * 2.5) * 1.0;
   const lean = (p.vx / CONFIG.PLAYER.maxSpeed) * 0.12;
+  const pulse = 0.5 + 0.5 * Math.sin(state.elapsedTime * (isMoving ? 8 : 3.5));
+  const shadowProx = getShadowProximityInfo();
 
   ctx.save();
 
-  // 1. Ember footstep trail particles behind the player
+  // 0. Behind-armor shadow proximity warning aura & directional chevron (Level 2 only)
+  drawPlayerShadowWarning(p, shadowProx);
+
+  // 1. Glowing cyan energy particle trail behind moving explorer
   for (const spark of p.trails) {
-    ctx.globalAlpha = Math.max(0, spark.alpha);
-    ctx.fillStyle = CONFIG.COLORS.gold;
+    const alpha = Math.max(0, spark.alpha);
+    ctx.globalAlpha = alpha * 0.35;
+    ctx.fillStyle = "#00f0ff";
     ctx.beginPath();
-    ctx.arc(spark.x, spark.y, spark.radius, 0, Math.PI * 2);
+    ctx.arc(spark.x, spark.y, spark.radius * 2.1, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.globalAlpha = alpha * 0.92;
+    ctx.fillStyle = "#cffafe";
+    ctx.beginPath();
+    ctx.arc(spark.x, spark.y, spark.radius * 0.85, 0, Math.PI * 2);
     ctx.fill();
   }
   ctx.globalAlpha = 1;
 
-  // 2. Ground shadow & subtle movement ring
-  ctx.fillStyle = "rgba(0, 0, 0, 0.45)";
+  // 2. Ground contact shadow & neon cyan movement pulse ring
+  ctx.fillStyle = "rgba(4, 8, 16, 0.52)";
   ctx.beginPath();
   ctx.ellipse(p.x, p.y + 22, 16, 6, 0, 0, Math.PI * 2);
   ctx.fill();
 
+  ctx.strokeStyle = isMoving
+    ? `rgba(0, 240, 255, ${0.55 + pulse * 0.35})`
+    : "rgba(0, 240, 255, 0.24)";
+  ctx.lineWidth = isMoving ? 2.2 : 1.3;
+  ctx.beginPath();
+  ctx.ellipse(p.x, p.y + 22, isMoving ? 22 + pulse * 2 : 19, isMoving ? 8.5 : 7, 0, 0, Math.PI * 2);
+  ctx.stroke();
+
   if (isMoving) {
-    ctx.strokeStyle = "rgba(255, 168, 40, 0.42)";
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = "rgba(103, 232, 249, 0.28)";
+    ctx.lineWidth = 1.2;
     ctx.beginPath();
-    ctx.ellipse(p.x, p.y + 22, 21, 8, 0, 0, Math.PI * 2);
+    ctx.ellipse(p.x, p.y + 22, 27 + pulse * 3, 10.5, 0, 0, Math.PI * 2);
     ctx.stroke();
   }
 
-  // 3. Character body (volcanic solar acolyte)
+  // 3. Futuristic explorer armor (dark titanium + neon cyan seams, core & curved visor)
   ctx.translate(p.x, p.y + bob);
   ctx.rotate(lean);
 
-  // Soft warm aura behind character
-  const aura = ctx.createRadialGradient(0, 0, 4, 0, 0, 34);
-  aura.addColorStop(0, isMoving ? "rgba(255, 168, 40, 0.35)" : "rgba(255, 120, 40, 0.2)");
-  aura.addColorStop(1, "rgba(255, 87, 34, 0)");
-  ctx.fillStyle = aura;
-  ctx.beginPath();
-  ctx.arc(0, 0, 34, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Obsidian volcanic cloak / mantle
-  ctx.fillStyle = "#26191b";
-  ctx.strokeStyle = CONFIG.COLORS.bronze;
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(-14, 18);
-  ctx.quadraticCurveTo(-16, 2, -9, -6);
-  ctx.lineTo(9, -6);
-  ctx.quadraticCurveTo(16, 2, 14, 18);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
-
-  // Glowing magma rune trim on chest
-  ctx.strokeStyle = isMoving ? CONFIG.COLORS.gold : CONFIG.COLORS.ember;
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(0, -1);
-  ctx.lineTo(0, 12);
-  ctx.stroke();
-
-  // Hooded helm
-  ctx.fillStyle = "#312022";
-  ctx.strokeStyle = CONFIG.COLORS.gold;
-  ctx.lineWidth = 1.8;
-  ctx.beginPath();
-  ctx.arc(0, -11, 11, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
-
-  // Visor & glowing solar eyes oriented toward movement direction
-  const eyeOffsetX = p.facingX * 3.5;
-  const eyeOffsetY = p.facingY * 2;
-  ctx.fillStyle = "#120a0b";
-  ctx.beginPath();
-  ctx.roundRect(-7 + eyeOffsetX * 0.4, -14 + eyeOffsetY * 0.4, 14, 6, 3);
-  ctx.fill();
-
-  ctx.fillStyle = CONFIG.COLORS.sunCore;
-  ctx.beginPath();
-  ctx.arc(-3 + eyeOffsetX * 0.7, -11 + eyeOffsetY * 0.6, 1.8, 0, Math.PI * 2);
-  ctx.arc(3 + eyeOffsetX * 0.7, -11 + eyeOffsetY * 0.6, 1.8, 0, Math.PI * 2);
-  ctx.fill();
+  drawExplorerArmor(
+    {
+      armorLight: "#273549",
+      armorMid: "#172030",
+      armorDark: "#0b111e",
+      outlineColor: "#38bdf8",
+      outerGlowStroke: isMoving ? "rgba(0, 240, 255, 0.28)" : "rgba(0, 240, 255, 0.14)",
+      seamColor: "#00f0ff",
+      coreBright: "#ecfeff",
+      visorGlow: "rgba(0, 240, 255, 0.85)",
+      visorCore: "#e0f2fe",
+      auraInner: isMoving ? "rgba(0, 240, 255, 0.34)" : "rgba(0, 240, 255, 0.18)",
+      auraMid: "rgba(14, 165, 233, 0.14)",
+      auraOuter: "rgba(0, 240, 255, 0)",
+    },
+    p.facingX,
+    p.facingY,
+    isMoving,
+    pulse,
+    p.strideTime
+  );
 
   ctx.restore();
 }
@@ -1136,10 +2014,30 @@ function drawPlayer() {
 function drawEmbers() {
   ctx.save();
   for (const ember of state.embers) {
-    ctx.globalAlpha = ember.alpha;
-    ctx.fillStyle = CONFIG.COLORS.ember;
+    const flicker = 0.72 + 0.28 * Math.sin(state.elapsedTime * 5 + ember.driftPhase);
+    const alpha = ember.alpha * flicker;
+
+    // Distribute atmospheric particles across lava orange/gold, neon cyan, and electric purple
+    let glowColor = "rgba(255, 87, 34, 0.35)";
+    let coreColor = "#ffd166";
+    if (ember.driftPhase >= 5.2) {
+      glowColor = "rgba(217, 70, 239, 0.32)";
+      coreColor = "#f5d0fe";
+    } else if (ember.driftPhase >= 3.7) {
+      glowColor = "rgba(0, 240, 255, 0.30)";
+      coreColor = "#cffafe";
+    }
+
+    ctx.globalAlpha = alpha * 0.6;
+    ctx.fillStyle = glowColor;
     ctx.beginPath();
-    ctx.arc(ember.x, ember.y, ember.radius, 0, Math.PI * 2);
+    ctx.arc(ember.x, ember.y, ember.radius * 2.4, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = coreColor;
+    ctx.beginPath();
+    ctx.arc(ember.x, ember.y, ember.radius * 0.9, 0, Math.PI * 2);
     ctx.fill();
   }
   ctx.restore();
@@ -1151,48 +2049,124 @@ function drawIlluminationProgress() {
   const barX = CONFIG.WIDTH - barWidth - 36;
   const barY = 32;
   const ratio = state.illumination / 100;
+  const isLit = state.collector.isIlluminated;
+  const panelX = barX - 18;
+  const panelY = barY - 14;
+  const panelW = barWidth + 36;
+  const panelH = 64;
+  const shadowProx = getShadowProximityInfo();
+  const isShadowAlert = shadowProx.stage === "approaching" || shadowProx.stage === "critical";
+  const alertPulse = 0.5 + 0.5 * Math.sin(state.elapsedTime * (shadowProx.stage === "critical" ? 12 : 7));
 
   ctx.save();
 
-  // Panel backdrop
-  ctx.fillStyle = "rgba(22, 15, 17, 0.86)";
-  ctx.strokeStyle = state.collector.isIlluminated
-    ? "rgba(255, 209, 102, 0.7)"
-    : "rgba(255, 138, 61, 0.28)";
-  ctx.lineWidth = 1.5;
+  // Cyberpunk obsidian-navy glass panel matching top HUD bar
+  const panelGrad = ctx.createLinearGradient(panelX, panelY, panelX, panelY + panelH);
+  panelGrad.addColorStop(0, "rgba(14, 23, 46, 0.92)");
+  panelGrad.addColorStop(1, "rgba(6, 10, 22, 0.94)");
+  ctx.fillStyle = panelGrad;
+  ctx.strokeStyle = isShadowAlert
+    ? `rgba(232, 121, 249, ${(0.55 + alertPulse * 0.4).toFixed(3)})`
+    : isLit
+      ? "rgba(255, 209, 102, 0.78)"
+      : "rgba(0, 240, 255, 0.36)";
+  ctx.lineWidth = isShadowAlert ? 2 : 1.5;
   ctx.beginPath();
-  ctx.roundRect(barX - 16, barY - 14, barWidth + 32, 62, 10);
+  ctx.roundRect(panelX, panelY, panelW, panelH, 10);
   ctx.fill();
   ctx.stroke();
 
-  // Label & percentage
-  ctx.font = '600 13px "Segoe UI", system-ui, sans-serif';
-  ctx.fillStyle = CONFIG.COLORS.textLight;
-  ctx.textAlign = "left";
-  ctx.fillText(`CHAMBER 0${state.level}  •  ILLUMINATION`, barX, barY + 4);
-
-  ctx.textAlign = "right";
-  ctx.fillStyle = state.isCharged ? CONFIG.COLORS.gold : CONFIG.COLORS.ember;
-  ctx.fillText(`${Math.round(state.illumination)}%`, barX + barWidth, barY + 4);
-
-  // Progress bar track
-  const trackY = barY + 14;
-  ctx.fillStyle = "#100a0c";
+  // Neon corner accents
+  ctx.strokeStyle = isShadowAlert ? "#e879f9" : isLit ? "#ffd166" : "#00f0ff";
+  ctx.lineWidth = 2;
+  const corner = 10;
   ctx.beginPath();
-  ctx.roundRect(barX, trackY, barWidth, barHeight, 8);
+  ctx.moveTo(panelX, panelY + corner);
+  ctx.lineTo(panelX, panelY + 2);
+  ctx.lineTo(panelX + corner, panelY + 2);
+  ctx.moveTo(panelX + panelW - corner, panelY + panelH - 2);
+  ctx.lineTo(panelX + panelW, panelY + panelH - 2);
+  ctx.lineTo(panelX + panelW, panelY + panelH - corner);
+  ctx.stroke();
+
+  // Status beacon dot + chamber telemetry label
+  ctx.fillStyle = isLit ? "#ffd166" : "#00f0ff";
+  ctx.beginPath();
+  ctx.arc(barX + 4, barY - 0.5, 3.5, 0, Math.PI * 2);
   ctx.fill();
 
-  // Progress bar fill
+  ctx.font = '700 12px "Segoe UI", system-ui, sans-serif';
+  ctx.fillStyle = "#eef6ff";
+  ctx.textAlign = "left";
+  ctx.fillText(`CHAMBER 0${state.level}  •  ILLUMINATION`, barX + 14, barY + 4);
+
+  ctx.font = '700 14px "Cascadia Mono", "Consolas", monospace';
+  ctx.textAlign = "right";
+  ctx.fillStyle = state.isCharged || isLit ? "#ffd166" : "#67e8f9";
+  ctx.fillText(`${Math.round(state.illumination)}%`, barX + barWidth, barY + 4);
+
+  // Recessed telemetry bar track
+  const trackY = barY + 15;
+  ctx.fillStyle = "rgba(4, 7, 16, 0.92)";
+  ctx.strokeStyle = "rgba(148, 163, 184, 0.24)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.roundRect(barX, trackY, barWidth, barHeight, 6);
+  ctx.fill();
+  ctx.stroke();
+
+  // Progress bar fill (lava-orange -> solar-gold -> glowing tip)
   if (ratio > 0) {
+    const fillW = Math.max(10, barWidth * ratio);
     const fillGrad = ctx.createLinearGradient(barX, trackY, barX + barWidth, trackY);
-    fillGrad.addColorStop(0, CONFIG.COLORS.magma);
-    fillGrad.addColorStop(0.6, CONFIG.COLORS.ember);
-    fillGrad.addColorStop(1, CONFIG.COLORS.gold);
+    fillGrad.addColorStop(0, "#ff5722");
+    fillGrad.addColorStop(0.55, "#ff9800");
+    fillGrad.addColorStop(1, "#ffd166");
 
     ctx.fillStyle = fillGrad;
     ctx.beginPath();
-    ctx.roundRect(barX, trackY, Math.max(12, barWidth * ratio), barHeight, 8);
+    ctx.roundRect(barX, trackY, fillW, barHeight, 6);
     ctx.fill();
+
+    // Bright cyan-white leading energy edge
+    ctx.fillStyle = isLit ? "#ffffff" : "#67e8f9";
+    ctx.fillRect(barX + fillW - 3, trackY + 2, 3, barHeight - 4);
+  }
+
+  // Subtle 10% calibration notch dividers across the gauge
+  ctx.strokeStyle = "rgba(5, 8, 20, 0.55)";
+  ctx.lineWidth = 1.5;
+  for (let i = 1; i < 10; i++) {
+    const notchX = barX + (barWidth * i) / 10;
+    ctx.beginPath();
+    ctx.moveTo(notchX, trackY + 2);
+    ctx.lineTo(notchX, trackY + barHeight - 2);
+    ctx.stroke();
+  }
+
+  // Gaze-level shadow warning strip directly below Core Charge / Illumination HUD
+  if (isShadowAlert) {
+    const alertY = panelY + panelH + 8;
+    const alertH = 26;
+    const isCritical = shadowProx.stage === "critical";
+
+    ctx.fillStyle = isCritical
+      ? `rgba(46, 16, 101, ${(0.86 + alertPulse * 0.12).toFixed(3)})`
+      : "rgba(24, 10, 48, 0.88)";
+    ctx.strokeStyle = isCritical ? "#f0abfc" : "rgba(217, 70, 239, 0.72)";
+    ctx.lineWidth = isCritical ? 1.8 : 1.3;
+    ctx.beginPath();
+    ctx.roundRect(panelX, alertY, panelW, alertH, 7);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = isCritical ? "#fae8ff" : "#e879f9";
+    ctx.font = '700 11px "Cascadia Mono", "Consolas", "Segoe UI", monospace';
+    ctx.textAlign = "center";
+    const alertLabel = isCritical
+      ? "SHADOW CRITICAL — MOVE NOW!"
+      : `SHADOW APPROACHING (${Math.round(shadowProx.distance)}px)`;
+    ctx.fillText(alertLabel, panelX + panelW / 2, alertY + 17);
   }
 
   ctx.restore();
@@ -1211,6 +2185,51 @@ function clearAllInputs() {
   state.playerKeys.right = false;
 }
 
+function formatCompletionDuration(seconds) {
+  const safeSeconds = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
+  if (safeSeconds < 60) {
+    return `${safeSeconds.toFixed(1)}s`;
+  }
+  const mins = Math.floor(safeSeconds / 60);
+  const rem = (safeSeconds % 60).toFixed(1).padStart(4, "0");
+  return `${mins}m ${rem}s`;
+}
+
+/**
+ * Calculates an independent 1-3 star rating for a single completed level
+ * using objective completion, completion time, and average charge rate.
+ */
+function calculateLevelStars(levelNumber, elapsedTime, illumination) {
+  if (!Number.isFinite(illumination) || illumination < 100) return 0;
+
+  const thresholds = STAR_THRESHOLDS[levelNumber] || STAR_THRESHOLDS[1];
+  const safeTime = Math.max(0.1, Number.isFinite(elapsedTime) ? elapsedTime : 0);
+  const avgChargeRate = illumination / safeTime;
+  const minThreeStarRate = 100 / thresholds.threeStarMaxTime;
+  const minTwoStarRate = 100 / thresholds.twoStarMaxTime;
+
+  if (safeTime <= thresholds.threeStarMaxTime && avgChargeRate >= minThreeStarRate) {
+    return 3;
+  }
+  if (safeTime <= thresholds.twoStarMaxTime && avgChargeRate >= minTwoStarRate) {
+    return 2;
+  }
+  return 1;
+}
+
+function renderCompletionStars(stars, chamberLabel) {
+  const earnedCount = Math.max(1, Math.min(3, Math.round(stars)));
+  ui.completionRating.setAttribute(
+    "aria-label",
+    `Chamber ${chamberLabel} rating: ${earnedCount} out of 3 stars`
+  );
+  ui.completionRatingText.textContent = `Chamber ${chamberLabel} Rating • ${earnedCount} / 3 Stars`;
+
+  ui.completionStarEls.forEach((starEl, index) => {
+    starEl.classList.toggle("is-earned", index < earnedCount);
+  });
+}
+
 function completeCurrentLevel() {
   // Guard ensures the completion screen never triggers repeatedly
   if (state.levelCompleted || state.hasLost) return;
@@ -1222,32 +2241,81 @@ function completeCurrentLevel() {
   state.mirror.isInteracting = false;
   clearAllInputs();
 
-  if (state.level === 1) {
-    ui.completionEyebrow.textContent = "Chamber 01 Cleared";
-    ui.completionTitle.textContent = "Level 1 Completed";
+  const levelCfg = LEVELS[state.level] || LEVELS[1];
+  const isFinalLevel = state.level === 2;
+  const chargeText = `${Math.round(state.illumination)}%`;
+  const earnedStars = calculateLevelStars(state.level, state.elapsedTime, state.illumination);
+  state.levelStars[state.level] = earnedStars;
+
+  ui.completionOverlay.classList.toggle("completion-overlay-final", isFinalLevel);
+  ui.completionCard.classList.toggle("completion-card-final", isFinalLevel);
+  ui.completionCard.classList.toggle("completion-card-chamber1", !isFinalLevel);
+  ui.completionScoreBox.hidden = isFinalLevel;
+  ui.completionStatsGrid.hidden = !isFinalLevel;
+
+  renderCompletionStars(earnedStars, levelCfg.chamberLabel);
+
+  if (!isFinalLevel) {
+    ui.completionEyebrow.textContent = "Sector G-0701 • Chamber 01";
+    ui.completionTitle.textContent = "CHAMBER 01 — STABILIZED";
     ui.completionMessage.textContent =
-      "Masterful alignment! You guided the solar beam onto the moving collector and energized the first volcanic core.";
+      "Solar beam locked onto the moving collector. Geothermal core energized and ready for Sector 02.";
     ui.nextLevelBtn.textContent = "Continue to Level 2";
   } else {
-    ui.completionEyebrow.textContent = "Chamber 02 Cleared";
-    ui.completionTitle.textContent = "Level 2 Completed";
+    const totalChambers = Object.keys(LEVELS).length;
+    ui.completionEyebrow.textContent = "Sector G-0701 • Final Victory";
+    ui.completionTitle.textContent = "MISSION COMPLETED";
     ui.completionMessage.textContent =
-      "Well navigated! You braved the cycling basalt vents and fully illuminated the Chamber 02 collector.";
-    ui.nextLevelBtn.textContent = "Replay from Level 1";
+      "All volcanic chambers stabilized! You navigated the cycling basalt vents and outmaneuvered your 3-second shadow echo.";
+    ui.statChambers.textContent = `${state.level} / ${totalChambers}`;
+    ui.statCharge.textContent = chargeText;
+    ui.statTime.textContent = formatCompletionDuration(state.elapsedTime);
+    ui.statHazards.textContent = `${state.vents.length} Vents • ${CONFIG.SHADOW.delaySeconds.toFixed(1)}s Shadow`;
+    ui.nextLevelBtn.textContent = "Restart Game";
   }
 
-  ui.completionScore.textContent = `${Math.round(state.illumination)}%`;
+  ui.completionScore.textContent = chargeText;
   ui.completionOverlay.hidden = false;
   syncUI();
+
+  if (isFinalLevel) {
+    ui.completionOverlay.dataset.victoryTrack = "final";
+    playFinalVictoryMusic();
+  } else {
+    ui.completionOverlay.dataset.victoryTrack = "chamber1";
+    playChamber1VictoryMusic();
+  }
 }
 
-function triggerLose() {
+function triggerLose(reason) {
   if (state.hasLost || state.levelCompleted) return;
 
+  stopFinalVictoryMusic();
   state.hasLost = true;
+  state.loseReason = reason === "shadow" ? "shadow" : "vent";
   state.isRunning = false;
   state.mirror.isInteracting = false;
   clearAllInputs();
+
+  const isShadowLoss = state.loseReason === "shadow";
+  ui.loseCard.classList.toggle("completion-card-shadow", isShadowLoss);
+  ui.loseCard.classList.toggle("completion-card-danger", !isShadowLoss);
+  ui.loseCrest.classList.toggle("completion-crest-shadow", isShadowLoss);
+  ui.loseCrest.classList.toggle("completion-crest-danger", !isShadowLoss);
+  ui.loseEyebrow.classList.toggle("completion-eyebrow-shadow", isShadowLoss);
+  ui.loseEyebrow.classList.toggle("completion-eyebrow-danger", !isShadowLoss);
+
+  if (isShadowLoss) {
+    ui.loseEyebrow.textContent = "Chamber 02 Shadow Hazard";
+    ui.loseTitle.textContent = "Caught by Delayed Shadow";
+    ui.loseMessage.textContent =
+      "Your 3-second shadow echo caught up to you! Keep moving and avoid crossing back into your recent path.";
+  } else {
+    ui.loseEyebrow.textContent = "Chamber 02 Hazard";
+    ui.loseTitle.textContent = "Scorched by Basalt Vent";
+    ui.loseMessage.textContent =
+      "You touched an erupting basalt vent! Wait for vents to cool into their inactive state before crossing.";
+  }
 
   ui.loseScore.textContent = `${Math.round(state.illumination)}%`;
   ui.loseOverlay.hidden = false;
@@ -1270,27 +2338,35 @@ function syncUI() {
   ui.toggleBtn.disabled = isModalOpen;
 
   if (state.hasLost) {
-    ui.statusText.textContent = "Scorched by an active basalt vent! Click Restart Level 2 or press R";
+    ui.statusText.textContent =
+      state.loseReason === "shadow"
+        ? "Caught by your 3-second delayed shadow! Click Restart Level 2 or press R"
+        : "Scorched by an active basalt vent! Click Restart Level 2 or press R";
   } else if (state.levelCompleted) {
     ui.statusText.textContent =
       state.level === 1
-        ? "Level 1 Completed! Continue to Level 2 or press R to replay"
-        : "Level 2 Completed! Press R to replay or return to Level 1";
+        ? "CHAMBER 01 — STABILIZED! Continue to Level 2 or press R to replay"
+        : "MISSION COMPLETED! Click Restart Game to play again or press R to replay Chamber 02";
   } else if (!state.isRunning) {
     ui.statusText.textContent = "Paused — Press Space or Start to resume";
-  } else if (state.collector.isIlluminated) {
-    ui.statusText.textContent = state.mirror.isInteracting
-      ? "Sunlight Aligned — Charging Collector! (E to exit mirror)"
-      : "Sunlight Aligned — Charging Collector!";
-  } else if (state.mirror.isInteracting) {
-    ui.statusText.textContent = "Operating Mirror — Use A / D to rotate (Press E to exit)";
-  } else if (state.mirror.isPlayerNear) {
-    ui.statusText.textContent = "Near Heliostat Mount — Press E to operate mirror";
   } else {
-    ui.statusText.textContent =
-      state.level === 2
-        ? "Level 2: Avoid active basalt vents and reach the Heliostat Mount"
-        : "Use Arrow keys to approach the Heliostat Mount";
+    const shadowProx = getShadowProximityInfo();
+    if (shadowProx.stage === "critical") {
+      ui.statusText.textContent = "SHADOW CRITICAL — Move to dodge!";
+    } else if (state.collector.isIlluminated) {
+      ui.statusText.textContent = state.mirror.isInteracting
+        ? "Sunlight Aligned — Charging Collector! (E to exit mirror)"
+        : "Sunlight Aligned — Charging Collector!";
+    } else if (state.mirror.isInteracting) {
+      ui.statusText.textContent = "Operating Mirror — Use A / D to rotate (Press E to exit)";
+    } else if (state.mirror.isPlayerNear) {
+      ui.statusText.textContent = "Near Heliostat Mount — Press E to operate mirror";
+    } else {
+      ui.statusText.textContent =
+        state.level === 2
+          ? "Level 2: Dodge active vents & your 3s shadow — reach the Heliostat Mount"
+          : "Use Arrow keys to approach the Heliostat Mount";
+    }
   }
 
   ui.chamberVal.textContent = levelCfg.chamberLabel;
@@ -1322,6 +2398,8 @@ function toggleMirrorInteraction() {
 }
 
 function startLevel(levelNumber) {
+  stopFinalVictoryMusic();
+
   state.level = LEVELS[levelNumber] ? levelNumber : 1;
   state.isRunning = true;
   state.elapsedTime = 0;
@@ -1334,7 +2412,9 @@ function startLevel(levelNumber) {
   state.illumination = 0;
   state.isCharged = false;
   state.levelCompleted = false;
+  state.levelStars[state.level] = 0;
   state.hasLost = false;
+  state.loseReason = null;
   state.vents = createLevelVents(state.level);
   state.embers = createEmbers(CONFIG.EMBER_COUNT);
 
@@ -1348,9 +2428,23 @@ function startLevel(levelNumber) {
   state.player.trailTimer = 0;
   state.player.trails = [];
 
+  state.shadow.enabled = Boolean((LEVELS[state.level] || LEVELS[1]).shadowEnabled);
+  state.shadow.isActive = false;
+  state.shadow.x = CONFIG.PLAYER.startX;
+  state.shadow.y = CONFIG.PLAYER.startY;
+  state.shadow.facingX = 0;
+  state.shadow.facingY = -1;
+  state.shadow.strideTime = 0;
+  state.shadow.trailTimer = 0;
+  state.shadow.trail = [];
+  state.shadow.history = state.shadow.enabled
+    ? [{ time: 0, x: CONFIG.PLAYER.startX, y: CONFIG.PLAYER.startY, facingX: 0, facingY: -1 }]
+    : [];
+
   clearAllInputs();
   ui.completionOverlay.hidden = true;
   ui.loseOverlay.hidden = true;
+  ui.completionStarEls.forEach((starEl) => starEl.classList.remove("is-earned"));
 
   updateVents(0);
   updateMirrorProximity();
@@ -1397,30 +2491,36 @@ function bindEvents() {
 
   // Clicking the canvas guarantees keyboard focus stays on the game
   canvas.addEventListener("pointerdown", () => {
+    unlockVictoryAudio();
     canvas.focus();
   });
 
   ui.toggleBtn.addEventListener("click", (event) => {
+    unlockVictoryAudio();
     toggleRunState();
     event.currentTarget.blur();
   });
 
   ui.resetBtn.addEventListener("click", (event) => {
+    unlockVictoryAudio();
     resetGame();
     event.currentTarget.blur();
   });
 
   ui.nextLevelBtn.addEventListener("click", (event) => {
+    unlockVictoryAudio();
     handleCompletionAction();
     event.currentTarget.blur();
   });
 
   ui.restartLevelBtn.addEventListener("click", (event) => {
+    unlockVictoryAudio();
     startLevel(state.level);
     event.currentTarget.blur();
   });
 
   document.addEventListener("keydown", (event) => {
+    unlockVictoryAudio();
     handleKeyChange(event, true);
 
     if (isKey(event, "KeyE", "e")) {
@@ -1442,6 +2542,592 @@ function bindEvents() {
 
   // Clear held keys if the window loses focus so neither mirror nor player gets stuck
   window.addEventListener("blur", clearAllInputs);
+}
+
+// ============================================================================
+// 8B. FINAL VICTORY AUDIO (WEB AUDIO API — LEVEL 2 COMPLETION ONLY)
+// ============================================================================
+
+const VICTORY_MUSIC = {
+  masterVolume: 0.24,
+  durationSeconds: 7.8,
+};
+
+const victoryAudio = {
+  ctx: null,
+  isPlaying: false,
+  hasPlayed: false,
+  pendingStart: false,
+  playCount: 0,
+  songBus: null,
+  activeSources: [],
+  endTimerId: null,
+};
+
+function syncVictoryAudioAttributes(status) {
+  if (!ui.completionOverlay) return;
+  ui.completionOverlay.dataset.victoryAudio = status;
+  ui.completionOverlay.dataset.victoryAudioPlays = String(victoryAudio.playCount);
+  if (status === "idle") {
+    ui.completionOverlay.dataset.victoryTrack = "none";
+  }
+}
+
+function getAudioContextConstructor() {
+  return window.AudioContext || window.webkitAudioContext || null;
+}
+
+function ensureVictoryAudioContext() {
+  if (victoryAudio.ctx) return victoryAudio.ctx;
+
+  const AudioCtx = getAudioContextConstructor();
+  if (!AudioCtx) return null;
+
+  try {
+    victoryAudio.ctx = new AudioCtx();
+    return victoryAudio.ctx;
+  } catch (_) {
+    return null;
+  }
+}
+
+function unlockVictoryAudio() {
+  const audioCtx = ensureVictoryAudioContext();
+  if (!audioCtx || audioCtx.state !== "suspended") return;
+
+  try {
+    const promise = audioCtx.resume();
+    if (promise && typeof promise.catch === "function") {
+      promise.catch(() => {});
+    }
+  } catch (_) {}
+}
+
+function cleanupVictoryNodes() {
+  if (victoryAudio.endTimerId !== null) {
+    clearTimeout(victoryAudio.endTimerId);
+    victoryAudio.endTimerId = null;
+  }
+
+  for (const node of victoryAudio.activeSources) {
+    try {
+      node.stop();
+    } catch (_) {}
+    try {
+      node.disconnect();
+    } catch (_) {}
+  }
+  victoryAudio.activeSources = [];
+
+  if (victoryAudio.songBus) {
+    try {
+      victoryAudio.songBus.disconnect();
+    } catch (_) {}
+    victoryAudio.songBus = null;
+  }
+}
+
+function stopFinalVictoryMusic() {
+  victoryAudio.pendingStart = false;
+  victoryAudio.isPlaying = false;
+  victoryAudio.hasPlayed = false;
+
+  const audioCtx = victoryAudio.ctx;
+  if (audioCtx && victoryAudio.songBus) {
+    try {
+      const now = audioCtx.currentTime;
+      victoryAudio.songBus.gain.cancelScheduledValues(now);
+      victoryAudio.songBus.gain.setValueAtTime(
+        Math.max(0.0001, victoryAudio.songBus.gain.value),
+        now
+      );
+      victoryAudio.songBus.gain.linearRampToValueAtTime(0.0001, now + 0.03);
+    } catch (_) {}
+  }
+
+  cleanupVictoryNodes();
+  syncVictoryAudioAttributes("idle");
+}
+
+function scheduleSynthVoice(audioCtx, dest, opts) {
+  const {
+    freq,
+    startTime,
+    duration,
+    type = "triangle",
+    peakGain = 0.14,
+    attack = 0.02,
+    release = 0.35,
+    detune = 0,
+    filterFreq = 0,
+    filterEndFreq = 0,
+    endFreq = 0,
+  } = opts;
+
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, startTime);
+  if (endFreq > 0) {
+    osc.frequency.exponentialRampToValueAtTime(endFreq, startTime + Math.min(duration, 0.28));
+  }
+  if (detune !== 0) {
+    osc.detune.setValueAtTime(detune, startTime);
+  }
+
+  const attackEnd = startTime + Math.min(attack, duration * 0.45);
+  const releaseStart = Math.max(attackEnd, startTime + duration - release);
+
+  gain.gain.setValueAtTime(0.0001, startTime);
+  gain.gain.linearRampToValueAtTime(peakGain, attackEnd);
+  gain.gain.setValueAtTime(peakGain, releaseStart);
+  gain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
+
+  if (filterFreq > 0) {
+    const filter = audioCtx.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.Q.setValueAtTime(1.2, startTime);
+    filter.frequency.setValueAtTime(filterFreq, startTime);
+    if (filterEndFreq > 0) {
+      filter.frequency.exponentialRampToValueAtTime(filterEndFreq, attackEnd + 0.18);
+    }
+    osc.connect(filter);
+    filter.connect(gain);
+  } else {
+    osc.connect(gain);
+  }
+
+  gain.connect(dest);
+  osc.start(startTime);
+  osc.stop(startTime + duration + 0.04);
+  victoryAudio.activeSources.push(osc);
+}
+
+function scheduleVictoryTrack(audioCtx) {
+  if (victoryAudio.hasPlayed || victoryAudio.isPlaying) return;
+
+  cleanupVictoryNodes();
+  victoryAudio.hasPlayed = true;
+  victoryAudio.isPlaying = true;
+  victoryAudio.pendingStart = false;
+  victoryAudio.playCount += 1;
+  syncVictoryAudioAttributes("playing");
+
+  const now = audioCtx.currentTime + 0.03;
+  const totalDur = VICTORY_MUSIC.durationSeconds;
+
+  const songBus = audioCtx.createGain();
+  const compressor = audioCtx.createDynamicsCompressor();
+  compressor.threshold.setValueAtTime(-14, now);
+  compressor.knee.setValueAtTime(12, now);
+  compressor.ratio.setValueAtTime(4, now);
+  compressor.attack.setValueAtTime(0.005, now);
+  compressor.release.setValueAtTime(0.22, now);
+
+  songBus.gain.setValueAtTime(VICTORY_MUSIC.masterVolume, now);
+  songBus.gain.setValueAtTime(VICTORY_MUSIC.masterVolume, now + totalDur - 0.9);
+  songBus.gain.linearRampToValueAtTime(0.0001, now + totalDur);
+
+  songBus.connect(compressor);
+  compressor.connect(audioCtx.destination);
+  victoryAudio.songBus = songBus;
+
+  // Lightweight sci-fi delay shimmer bus for crystalline lead & chimes
+  const delay = audioCtx.createDelay(1.0);
+  const delayFeedback = audioCtx.createGain();
+  const delayWet = audioCtx.createGain();
+  const delayFilter = audioCtx.createBiquadFilter();
+  delay.delayTime.setValueAtTime(0.22, now);
+  delayFeedback.gain.setValueAtTime(0.24, now);
+  delayWet.gain.setValueAtTime(0.32, now);
+  delayFilter.type = "lowpass";
+  delayFilter.frequency.setValueAtTime(3000, now);
+
+  delay.connect(delayFilter);
+  delayFilter.connect(delayFeedback);
+  delayFeedback.connect(delay);
+  delayFilter.connect(delayWet);
+  delayWet.connect(songBus);
+
+  const leadBus = audioCtx.createGain();
+  leadBus.gain.setValueAtTime(1.0, now);
+  leadBus.connect(songBus);
+  leadBus.connect(delay);
+
+  // 1. Orchestral-style brass & timpani cadence accents (D major cosmic progression)
+  const brassSwells = [
+    { t: 0.0, dur: 0.58, freqs: [146.83, 220.0] },                 // D3 + A3
+    { t: 0.54, dur: 0.52, freqs: [185.0, 220.0] },                 // F#3 + A3
+    { t: 1.0, dur: 0.64, freqs: [196.0, 246.94] },                 // G3 + B3
+    { t: 1.6, dur: 0.82, freqs: [220.0, 329.63] },                 // A3 + E4
+    { t: 2.38, dur: 3.15, freqs: [146.83, 220.0, 293.66, 369.99] }, // D3 + A3 + D4 + F#4 fanfare chord
+    { t: 5.15, dur: 2.35, freqs: [146.83, 220.0, 293.66] },        // Final warm D resolve
+  ];
+  for (const chord of brassSwells) {
+    for (const f of chord.freqs) {
+      scheduleSynthVoice(audioCtx, songBus, {
+        freq: f,
+        startTime: now + chord.t,
+        duration: chord.dur,
+        type: "sawtooth",
+        peakGain: 0.068,
+        attack: Math.min(0.14, chord.dur * 0.25),
+        release: Math.min(0.95, chord.dur * 0.45),
+        detune: -6,
+        filterFreq: 380,
+        filterEndFreq: 1650,
+      });
+      scheduleSynthVoice(audioCtx, songBus, {
+        freq: f,
+        startTime: now + chord.t,
+        duration: chord.dur,
+        type: "sawtooth",
+        peakGain: 0.058,
+        attack: Math.min(0.14, chord.dur * 0.25),
+        release: Math.min(0.95, chord.dur * 0.45),
+        detune: 6,
+        filterFreq: 420,
+        filterEndFreq: 1850,
+      });
+    }
+  }
+
+  // Orchestral timpani / deep sub-bass accents
+  const impacts = [
+    { t: 0.0, dur: 0.65, fStart: 112, fEnd: 55, gain: 0.26 },
+    { t: 1.6, dur: 0.6, fStart: 122, fEnd: 55, gain: 0.24 },
+    { t: 2.38, dur: 1.25, fStart: 146.83, fEnd: 73.42, gain: 0.34 },
+    { t: 5.1, dur: 1.4, fStart: 110.0, fEnd: 73.42, gain: 0.26 },
+  ];
+  for (const imp of impacts) {
+    scheduleSynthVoice(audioCtx, songBus, {
+      freq: imp.fStart,
+      endFreq: imp.fEnd,
+      startTime: now + imp.t,
+      duration: imp.dur,
+      type: "sine",
+      peakGain: imp.gain,
+      attack: 0.008,
+      release: imp.dur * 0.72,
+    });
+  }
+
+  // 2. Futuristic sci-fi shimmer pad (lush sustained upper voicings)
+  const pads = [
+    { t: 0.0, dur: 2.35, freqs: [440.0, 587.33, 739.99] },         // A4, D5, F#5
+    { t: 2.38, dur: 4.95, freqs: [440.0, 587.33, 659.25, 739.99] }, // Dmaj9 shimmer
+  ];
+  for (const pad of pads) {
+    for (const f of pad.freqs) {
+      scheduleSynthVoice(audioCtx, songBus, {
+        freq: f,
+        startTime: now + pad.t,
+        duration: pad.dur,
+        type: "triangle",
+        peakGain: 0.062,
+        attack: 0.28,
+        release: Math.min(2.1, pad.dur * 0.45),
+        detune: -5,
+        filterFreq: 2200,
+      });
+      scheduleSynthVoice(audioCtx, songBus, {
+        freq: f,
+        startTime: now + pad.t,
+        duration: pad.dur,
+        type: "sine",
+        peakGain: 0.052,
+        attack: 0.32,
+        release: Math.min(2.1, pad.dur * 0.45),
+        detune: 5,
+      });
+    }
+  }
+
+  // 3. Crystalline electronic arpeggio + uplifting victory melody
+  const melody = [
+    // Rising arpeggio intro (0.0s - 2.3s)
+    { t: 0.0, dur: 0.34, f: 587.33, gain: 0.14 },   // D5
+    { t: 0.18, dur: 0.34, f: 739.99, gain: 0.14 },  // F#5
+    { t: 0.36, dur: 0.38, f: 880.0, gain: 0.15 },   // A5
+    { t: 0.56, dur: 0.44, f: 1174.66, gain: 0.16 }, // D6
+    { t: 1.0, dur: 0.34, f: 783.99, gain: 0.14 },   // G5
+    { t: 1.18, dur: 0.34, f: 987.77, gain: 0.15 },  // B5
+    { t: 1.38, dur: 0.42, f: 1174.66, gain: 0.16 }, // D6
+    { t: 1.62, dur: 0.34, f: 880.0, gain: 0.15 },   // A5
+    { t: 1.82, dur: 0.36, f: 1108.73, gain: 0.16 }, // C#6
+    { t: 2.04, dur: 0.42, f: 1318.51, gain: 0.17 }, // E6
+    // Triumphant main theme (2.38s - 7.2s)
+    { t: 2.38, dur: 0.48, f: 1174.66, gain: 0.2 },  // D6
+    { t: 2.78, dur: 0.44, f: 1318.51, gain: 0.2 },  // E6
+    { t: 3.16, dur: 0.52, f: 1479.98, gain: 0.21 }, // F#6
+    { t: 3.6, dur: 0.85, f: 1760.0, gain: 0.22 },   // A6 climax
+    { t: 4.25, dur: 0.48, f: 1479.98, gain: 0.18 }, // F#6
+    { t: 4.66, dur: 0.48, f: 1318.51, gain: 0.18 }, // E6
+    { t: 5.1, dur: 2.15, f: 1174.66, gain: 0.21 },  // D6 smooth final resolution
+    // Final cosmic chime accents
+    { t: 5.45, dur: 1.45, f: 1760.0, gain: 0.085 }, // A6 bell shimmer
+    { t: 5.75, dur: 1.55, f: 2349.32, gain: 0.07 }, // D7 cosmic sparkle
+  ];
+  for (const note of melody) {
+    scheduleSynthVoice(audioCtx, leadBus, {
+      freq: note.f,
+      startTime: now + note.t,
+      duration: note.dur,
+      type: "triangle",
+      peakGain: note.gain,
+      attack: 0.014,
+      release: Math.min(1.5, note.dur * 0.72),
+    });
+    scheduleSynthVoice(audioCtx, leadBus, {
+      freq: note.f * 2,
+      startTime: now + note.t,
+      duration: note.dur * 0.78,
+      type: "sine",
+      peakGain: note.gain * 0.22,
+      attack: 0.01,
+      release: Math.min(0.9, note.dur * 0.65),
+    });
+  }
+
+  victoryAudio.endTimerId = setTimeout(() => {
+    victoryAudio.isPlaying = false;
+    cleanupVictoryNodes();
+    syncVictoryAudioAttributes("completed");
+  }, Math.round((totalDur + 0.15) * 1000));
+}
+
+function playFinalVictoryMusic() {
+  if (victoryAudio.hasPlayed || victoryAudio.isPlaying || victoryAudio.pendingStart) return;
+
+  const audioCtx = ensureVictoryAudioContext();
+  if (!audioCtx) return;
+
+  if (audioCtx.state === "running") {
+    scheduleVictoryTrack(audioCtx);
+    return;
+  }
+
+  if (audioCtx.state === "suspended") {
+    victoryAudio.pendingStart = true;
+    try {
+      const resumePromise = audioCtx.resume();
+      if (resumePromise && typeof resumePromise.then === "function") {
+        resumePromise
+          .then(() => {
+            if (
+              victoryAudio.pendingStart &&
+              state.levelCompleted &&
+              state.level === 2 &&
+              !state.hasLost
+            ) {
+              scheduleVictoryTrack(audioCtx);
+            } else {
+              victoryAudio.pendingStart = false;
+            }
+          })
+          .catch(() => {
+            victoryAudio.pendingStart = false;
+          });
+      }
+    } catch (_) {
+      victoryAudio.pendingStart = false;
+    }
+  }
+}
+
+// ============================================================================
+// 8C. LEVEL 1 VICTORY AUDIO (CHAMBER 01 STABILIZED — 6.0s FUTURISTIC THEME)
+// ============================================================================
+
+const CHAMBER1_MUSIC = {
+  masterVolume: 0.22,
+  durationSeconds: 6.0,
+};
+
+function scheduleChamber1VictoryTrack(audioCtx) {
+  if (victoryAudio.hasPlayed || victoryAudio.isPlaying) return;
+
+  cleanupVictoryNodes();
+  victoryAudio.hasPlayed = true;
+  victoryAudio.isPlaying = true;
+  victoryAudio.pendingStart = false;
+  victoryAudio.playCount += 1;
+  syncVictoryAudioAttributes("playing");
+
+  const now = audioCtx.currentTime + 0.03;
+  const totalDur = CHAMBER1_MUSIC.durationSeconds;
+
+  const songBus = audioCtx.createGain();
+  const compressor = audioCtx.createDynamicsCompressor();
+  compressor.threshold.setValueAtTime(-15, now);
+  compressor.knee.setValueAtTime(12, now);
+  compressor.ratio.setValueAtTime(3.5, now);
+  compressor.attack.setValueAtTime(0.006, now);
+  compressor.release.setValueAtTime(0.2, now);
+
+  songBus.gain.setValueAtTime(CHAMBER1_MUSIC.masterVolume, now);
+  songBus.gain.setValueAtTime(CHAMBER1_MUSIC.masterVolume, now + totalDur - 0.85);
+  songBus.gain.linearRampToValueAtTime(0.0001, now + totalDur);
+
+  songBus.connect(compressor);
+  compressor.connect(audioCtx.destination);
+  victoryAudio.songBus = songBus;
+
+  // Crisp futuristic echo bus for solar-chime motif
+  const delay = audioCtx.createDelay(1.0);
+  const delayFeedback = audioCtx.createGain();
+  const delayWet = audioCtx.createGain();
+  const delayFilter = audioCtx.createBiquadFilter();
+  delay.delayTime.setValueAtTime(0.19, now);
+  delayFeedback.gain.setValueAtTime(0.2, now);
+  delayWet.gain.setValueAtTime(0.28, now);
+  delayFilter.type = "lowpass";
+  delayFilter.frequency.setValueAtTime(3400, now);
+
+  delay.connect(delayFilter);
+  delayFilter.connect(delayFeedback);
+  delayFeedback.connect(delay);
+  delayFilter.connect(delayWet);
+  delayWet.connect(songBus);
+
+  const leadBus = audioCtx.createGain();
+  leadBus.gain.setValueAtTime(1.0, now);
+  leadBus.connect(songBus);
+  leadBus.connect(delay);
+
+  // 1. Warm futuristic sub-bass & soft horn support (A major -> Dmaj7 -> Esus4 -> A)
+  const bassNotes = [
+    { t: 0.0, dur: 1.15, f: 110.0 },  // A2
+    { t: 1.15, dur: 1.05, f: 146.83 }, // D3
+    { t: 2.2, dur: 1.05, f: 164.81 },  // E3
+    { t: 3.25, dur: 2.45, f: 110.0 },  // A2 smooth resolve
+  ];
+  for (const b of bassNotes) {
+    scheduleSynthVoice(audioCtx, songBus, {
+      freq: b.f,
+      startTime: now + b.t,
+      duration: b.dur,
+      type: "triangle",
+      peakGain: 0.22,
+      attack: 0.04,
+      release: Math.min(0.9, b.dur * 0.45),
+      filterFreq: 480,
+    });
+  }
+
+  // 2. Ethereal solar-optics pad chords (Aadd9 progression)
+  const pads = [
+    { t: 0.0, dur: 2.2, freqs: [440.0, 554.37, 659.25] },          // A4, C#5, E5
+    { t: 2.2, dur: 1.15, freqs: [493.88, 659.25, 739.99] },        // B4, E5, F#5
+    { t: 3.25, dur: 2.5, freqs: [440.0, 554.37, 659.25, 987.77] }, // Aadd9 glow
+  ];
+  for (const pad of pads) {
+    for (const f of pad.freqs) {
+      scheduleSynthVoice(audioCtx, songBus, {
+        freq: f,
+        startTime: now + pad.t,
+        duration: pad.dur,
+        type: "triangle",
+        peakGain: 0.052,
+        attack: 0.24,
+        release: Math.min(1.3, pad.dur * 0.48),
+        detune: -5,
+        filterFreq: 2100,
+      });
+      scheduleSynthVoice(audioCtx, songBus, {
+        freq: f,
+        startTime: now + pad.t,
+        duration: pad.dur,
+        type: "sine",
+        peakGain: 0.046,
+        attack: 0.28,
+        release: Math.min(1.3, pad.dur * 0.48),
+        detune: 5,
+      });
+    }
+  }
+
+  // 3. Bright rising electronic arpeggio & Chamber 01 stabilized motif
+  const melody = [
+    { t: 0.0, dur: 0.3, f: 440.0, gain: 0.13 },    // A4
+    { t: 0.18, dur: 0.3, f: 554.37, gain: 0.13 },  // C#5
+    { t: 0.36, dur: 0.32, f: 659.25, gain: 0.14 }, // E5
+    { t: 0.56, dur: 0.42, f: 880.0, gain: 0.15 },  // A5
+    { t: 1.15, dur: 0.34, f: 739.99, gain: 0.15 }, // F#5
+    { t: 1.42, dur: 0.34, f: 880.0, gain: 0.16 },  // A5
+    { t: 1.72, dur: 0.42, f: 1108.73, gain: 0.17 },// C#6
+    { t: 2.2, dur: 0.36, f: 987.77, gain: 0.16 },  // B5
+    { t: 2.52, dur: 0.36, f: 1108.73, gain: 0.17 },// C#6
+    { t: 2.86, dur: 0.4, f: 1318.51, gain: 0.18 }, // E6
+    { t: 3.25, dur: 1.95, f: 1760.0, gain: 0.18 }, // A6 luminous peak & resolve
+    { t: 3.85, dur: 1.45, f: 1318.51, gain: 0.09 },// E6 gentle shimmer
+    { t: 4.15, dur: 1.5, f: 2217.46, gain: 0.065 },// C#7 cosmic sparkle
+  ];
+  for (const note of melody) {
+    scheduleSynthVoice(audioCtx, leadBus, {
+      freq: note.f,
+      startTime: now + note.t,
+      duration: note.dur,
+      type: "triangle",
+      peakGain: note.gain,
+      attack: 0.012,
+      release: Math.min(1.25, note.dur * 0.72),
+    });
+    scheduleSynthVoice(audioCtx, leadBus, {
+      freq: note.f * 2,
+      startTime: now + note.t,
+      duration: note.dur * 0.75,
+      type: "sine",
+      peakGain: note.gain * 0.2,
+      attack: 0.01,
+      release: Math.min(0.85, note.dur * 0.65),
+    });
+  }
+
+  victoryAudio.endTimerId = setTimeout(() => {
+    victoryAudio.isPlaying = false;
+    cleanupVictoryNodes();
+    syncVictoryAudioAttributes("completed");
+  }, Math.round((totalDur + 0.15) * 1000));
+}
+
+function playChamber1VictoryMusic() {
+  if (victoryAudio.hasPlayed || victoryAudio.isPlaying || victoryAudio.pendingStart) return;
+
+  const audioCtx = ensureVictoryAudioContext();
+  if (!audioCtx) return;
+
+  if (audioCtx.state === "running") {
+    scheduleChamber1VictoryTrack(audioCtx);
+    return;
+  }
+
+  if (audioCtx.state === "suspended") {
+    victoryAudio.pendingStart = true;
+    try {
+      const resumePromise = audioCtx.resume();
+      if (resumePromise && typeof resumePromise.then === "function") {
+        resumePromise
+          .then(() => {
+            if (
+              victoryAudio.pendingStart &&
+              state.levelCompleted &&
+              state.level === 1 &&
+              !state.hasLost
+            ) {
+              scheduleChamber1VictoryTrack(audioCtx);
+            } else {
+              victoryAudio.pendingStart = false;
+            }
+          })
+          .catch(() => {
+            victoryAudio.pendingStart = false;
+          });
+      }
+    } catch (_) {
+      victoryAudio.pendingStart = false;
+    }
+  }
 }
 
 // ============================================================================
