@@ -28,6 +28,7 @@ const CONFIG = {
     maxAngle: 0.54,  // ~ +31 deg (sweeps beam right/low)
     startAngle: 0.22,
     rotateSpeed: 0.95, // radians per second
+    precisionMultiplier: 0.38, // Shift-held fine-aim multiplier
     interactRadius: 150, // generous radius around mount & pedestal
   },
 
@@ -207,6 +208,7 @@ const state = {
   keys: {
     left: false,  // A key (mirror left)
     right: false, // D key (mirror right)
+    precision: false, // Shift key (fine-aim rotation)
   },
 
   playerKeys: {
@@ -235,6 +237,7 @@ const state = {
     angle: CONFIG.MIRROR.startAngle,
     isPlayerNear: false,
     isInteracting: false,
+    isAtLimit: false,
   },
 
   collector: {
@@ -599,18 +602,26 @@ function getShadowProximityInfo() {
 }
 
 function updateMirrorRotation(dt) {
-  if (!state.mirror.isInteracting) return;
+  if (!state.mirror.isInteracting) {
+    state.mirror.isAtLimit = false;
+    return;
+  }
 
   let rotateInput = 0;
   if (state.keys.left) rotateInput -= 1;
   if (state.keys.right) rotateInput += 1;
 
   if (rotateInput !== 0) {
-    state.mirror.angle += rotateInput * CONFIG.MIRROR.rotateSpeed * dt;
-    state.mirror.angle = Math.max(
+    const speedMult = state.keys.precision ? CONFIG.MIRROR.precisionMultiplier : 1;
+    const rawAngle = state.mirror.angle + rotateInput * CONFIG.MIRROR.rotateSpeed * speedMult * dt;
+    const clampedAngle = Math.max(
       CONFIG.MIRROR.minAngle,
-      Math.min(CONFIG.MIRROR.maxAngle, state.mirror.angle)
+      Math.min(CONFIG.MIRROR.maxAngle, rawAngle)
     );
+    state.mirror.isAtLimit = rawAngle !== clampedAngle;
+    state.mirror.angle = clampedAngle;
+  } else {
+    state.mirror.isAtLimit = false;
   }
 }
 
@@ -1544,21 +1555,46 @@ function drawHeliostatMount() {
   ctx.fill();
   ctx.restore();
 
-  // 5. Telemetry label beneath pedestal
+  // 5. Sweep-range arc & telemetry label beneath pedestal
+  if (isInteracting) {
+    const arcR = halfLen + 18;
+    const baseA = -Math.PI / 2;
+    ctx.save();
+    ctx.strokeStyle = state.mirror.isAtLimit
+      ? "rgba(255, 87, 34, 0.75)"
+      : "rgba(0, 240, 255, 0.35)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(x, y, arcR, baseA + CONFIG.MIRROR.minAngle, baseA + CONFIG.MIRROR.maxAngle);
+    ctx.stroke();
+
+    // Current mirror normal tick on sweep arc
+    const needleA = baseA + angle;
+    ctx.strokeStyle = state.keys.precision ? "#67e8f9" : "#ffd166";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(x + Math.cos(needleA) * (arcR - 5), y + Math.sin(needleA) * (arcR - 5));
+    ctx.lineTo(x + Math.cos(needleA) * (arcR + 5), y + Math.sin(needleA) * (arcR + 5));
+    ctx.stroke();
+    ctx.restore();
+  }
+
   ctx.fillStyle = isInteracting ? "#ffd166" : "#9fb7d3";
   ctx.font = '600 12px "Cascadia Mono", "Consolas", "Segoe UI", monospace';
   ctx.textAlign = "center";
   const deg = Math.round((angle * 180) / Math.PI);
+  const fineTag = isInteracting && state.keys.precision ? " • FINE" : "";
+  const limitTag = isInteracting && state.mirror.isAtLimit ? " [LIMIT]" : "";
   const label = isInteracting
-    ? `HELIOSTAT ACTIVE (${deg >= 0 ? "+" : ""}${deg}°) • A / D`
+    ? `HELIOSTAT ACTIVE (${deg >= 0 ? "+" : ""}${deg}°${fineTag}${limitTag})`
     : `HELIOSTAT MOUNT (${deg >= 0 ? "+" : ""}${deg}°)`;
   ctx.fillText(label, x, y + 90);
 
   // 6. Floating cyberpunk interaction prompt pill
   if (isInteracting || isPlayerNear) {
     const promptText = isInteracting
-      ? "ACTIVE  •  A / D: Rotate  •  E: Exit"
-      : "E – Interact";
+      ? "ACTIVE • A/D: Rotate • Shift: Fine • E: Exit"
+      : "E / Click – Interact";
     ctx.font = '600 13px "Segoe UI", system-ui, sans-serif';
     const textWidth = ctx.measureText(promptText).width;
     const pillW = textWidth + 30;
@@ -2240,6 +2276,7 @@ function drawIlluminationProgress() {
 function clearAllInputs() {
   state.keys.left = false;
   state.keys.right = false;
+  state.keys.precision = false;
   state.playerKeys.up = false;
   state.playerKeys.down = false;
   state.playerKeys.left = false;
@@ -2547,6 +2584,10 @@ function isActionKey(event, action) {
 function handleKeyChange(event, isPressed) {
   if (state.levelCompleted || state.hasLost) return;
 
+  if (event.key === "Shift" || event.code === "ShiftLeft" || event.code === "ShiftRight") {
+    state.keys.precision = isPressed;
+  }
+
   // A / D control heliostat mirror rotation (active only while interacting near mount)
   if (isActionKey(event, "rotateLeft")) {
     state.keys.left = isPressed;
@@ -2573,10 +2614,21 @@ function handleKeyChange(event, isPressed) {
 function bindEvents() {
   window.addEventListener("resize", resizeCanvas);
 
-  // Clicking the canvas guarantees keyboard focus stays on the game
-  canvas.addEventListener("pointerdown", () => {
+  // Clicking the canvas focuses the game and toggles mirror interaction if clicking the mount
+  canvas.addEventListener("pointerdown", (event) => {
     unlockVictoryAudio();
     canvas.focus();
+
+    if (!state.isRunning || state.levelCompleted || state.hasLost) return;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const canvasX = ((event.clientX - rect.left) / rect.width) * CONFIG.WIDTH;
+    const canvasY = ((event.clientY - rect.top) / rect.height) * CONFIG.HEIGHT;
+    const distToMount = Math.hypot(canvasX - state.mirror.x, canvasY - (state.mirror.y + 10));
+    if (distToMount <= 86 && (state.mirror.isPlayerNear || state.mirror.isInteracting)) {
+      toggleMirrorInteraction();
+    }
   });
 
   ui.toggleBtn.addEventListener("click", (event) => {
