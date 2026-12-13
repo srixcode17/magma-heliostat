@@ -16,7 +16,8 @@ const CONFIG = {
   WIDTH: 1280,
   HEIGHT: 720,
   MAX_DELTA_TIME: 0.05,
-  EMBER_COUNT: 32,
+  EMBER_COUNT: 40,
+  MAX_SPARKS: 64,
 
   // Solar aperture (top-left) and heliostat pedestal (lower-left)
   SUN_POS: { x: 170, y: 75 },
@@ -204,6 +205,7 @@ const state = {
   elapsedTime: 0,
   lastFrameTime: 0,
   embers: [],
+  sparks: [],
 
   keys: {
     left: false,  // A key (mirror left)
@@ -283,16 +285,40 @@ const state = {
 function createEmbers(count) {
   const embers = [];
   for (let i = 0; i < count; i++) {
+    const layer = i % 3; // 0 = far, 1 = mid, 2 = near
+    const depthScale = 0.7 + layer * 0.35;
     embers.push({
       x: Math.random() * CONFIG.WIDTH,
       y: Math.random() * CONFIG.HEIGHT,
-      radius: 1.2 + Math.random() * 2.4,
-      speedY: 16 + Math.random() * 28,
+      radius: (1.0 + Math.random() * 1.8) * depthScale,
+      speedY: (14 + Math.random() * 22) * depthScale,
       driftPhase: Math.random() * Math.PI * 2,
-      alpha: 0.25 + Math.random() * 0.65,
+      driftAmp: 8 + layer * 5,
+      alpha: 0.22 + Math.random() * 0.55,
+      layer,
     });
   }
   return embers;
+}
+
+function spawnSparkBurst(x, y, color, count = 8, speed = 110) {
+  for (let i = 0; i < count; i++) {
+    if (state.sparks.length >= CONFIG.MAX_SPARKS) {
+      state.sparks.shift();
+    }
+    const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.5;
+    const spd = speed * (0.45 + Math.random() * 0.75);
+    state.sparks.push({
+      x,
+      y,
+      vx: Math.cos(angle) * spd,
+      vy: Math.sin(angle) * spd,
+      radius: 1.8 + Math.random() * 2.2,
+      life: 0.35 + Math.random() * 0.3,
+      maxLife: 0.65,
+      color,
+    });
+  }
 }
 
 /**
@@ -662,11 +688,23 @@ function updateCollector(dt, levelCfg) {
 function updateEmbers(dt) {
   for (const ember of state.embers) {
     ember.y -= ember.speedY * dt;
-    ember.x += Math.sin(state.elapsedTime * 1.5 + ember.driftPhase) * 12 * dt;
+    ember.x += Math.sin(state.elapsedTime * 1.5 + ember.driftPhase) * (ember.driftAmp || 12) * dt;
 
     if (ember.y < -10) {
       ember.y = CONFIG.HEIGHT + 10;
       ember.x = Math.random() * CONFIG.WIDTH;
+    }
+  }
+
+  for (let i = state.sparks.length - 1; i >= 0; i--) {
+    const sp = state.sparks[i];
+    sp.x += sp.vx * dt;
+    sp.y += sp.vy * dt;
+    sp.vx *= 0.94;
+    sp.vy *= 0.94;
+    sp.life -= dt;
+    if (sp.life <= 0) {
+      state.sparks.splice(i, 1);
     }
   }
 }
@@ -2269,6 +2307,15 @@ function drawEmbers() {
     ctx.arc(ember.x, ember.y, ember.radius * 0.9, 0, Math.PI * 2);
     ctx.fill();
   }
+
+  for (const sp of state.sparks) {
+    const alpha = Math.max(0, Math.min(1, sp.life / sp.maxLife));
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = sp.color;
+    ctx.beginPath();
+    ctx.arc(sp.x, sp.y, sp.radius * (0.5 + 0.5 * alpha), 0, Math.PI * 2);
+    ctx.fill();
+  }
   ctx.restore();
 }
 
@@ -2697,6 +2744,7 @@ function startLevel(levelNumber) {
   state.loseReason = null;
   state.vents = createLevelVents(state.level);
   state.embers = createEmbers(CONFIG.EMBER_COUNT);
+  state.sparks = [];
 
   resetPlayerState();
   resetShadowState((LEVELS[state.level] || LEVELS[1]).shadowEnabled);
