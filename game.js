@@ -278,6 +278,13 @@ const state = {
   bestStars: { 1: 0, 2: 0 },  // Best earned stars preserved across level resets
   hasLost: false,
   loseReason: null, // "vent" | "shadow"
+  effects: {
+    shakeTrauma: 0,
+    shakeTime: 0,
+    fadeAlpha: 0,
+    flashAlpha: 0,
+    flashColor: "#ffd166",
+  },
 };
 
 /**
@@ -870,7 +877,38 @@ function updatePlayer(dt) {
 // 7. RENDERING PIPELINE
 // ============================================================================
 
+function addScreenShake(trauma) {
+  if (typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    return;
+  }
+  state.effects.shakeTrauma = Math.min(1, state.effects.shakeTrauma + trauma);
+}
+
+function updateEffects(dt) {
+  const fx = state.effects;
+  if (fx.shakeTrauma > 0) {
+    fx.shakeTrauma = Math.max(0, fx.shakeTrauma - dt * 1.8);
+    fx.shakeTime += dt * 32;
+  }
+  if (fx.fadeAlpha > 0) {
+    fx.fadeAlpha = Math.max(0, fx.fadeAlpha - dt * 2.4);
+  }
+  if (fx.flashAlpha > 0) {
+    fx.flashAlpha = Math.max(0, fx.flashAlpha - dt * 2.8);
+  }
+}
+
 function render() {
+  const fx = state.effects;
+  const shake = fx.shakeTrauma * fx.shakeTrauma;
+  const offsetX = shake > 0 ? Math.sin(fx.shakeTime * 1.7) * 10 * shake : 0;
+  const offsetY = shake > 0 ? Math.cos(fx.shakeTime * 2.3) * 7 * shake : 0;
+
+  ctx.save();
+  if (shake > 0) {
+    ctx.translate(offsetX, offsetY);
+  }
+
   drawBackground();
   drawChamberGrid();
   drawVolcanicSilhouette();
@@ -884,6 +922,24 @@ function render() {
   drawPlayer();
   drawEmbers();
   drawIlluminationProgress();
+
+  ctx.restore();
+
+  if (fx.flashAlpha > 0) {
+    ctx.save();
+    ctx.globalAlpha = fx.flashAlpha;
+    ctx.fillStyle = fx.flashColor;
+    ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
+    ctx.restore();
+  }
+
+  if (fx.fadeAlpha > 0) {
+    ctx.save();
+    ctx.globalAlpha = fx.fadeAlpha;
+    ctx.fillStyle = "#050814";
+    ctx.fillRect(0, 0, CONFIG.WIDTH, CONFIG.HEIGHT);
+    ctx.restore();
+  }
 }
 
 function drawBackground() {
@@ -2591,6 +2647,9 @@ function completeCurrentLevel() {
   state.illumination = 100;
   state.isRunning = false;
   state.mirror.isInteracting = false;
+  state.effects.flashColor = "#ffd166";
+  state.effects.flashAlpha = 0.28;
+  addScreenShake(0.35);
   clearAllInputs();
 
   const levelCfg = LEVELS[state.level] || LEVELS[1];
@@ -2640,6 +2699,10 @@ function completeCurrentLevel() {
   }
 }
 
+function isShadowLossCheck(reason) {
+  return reason === "shadow";
+}
+
 function triggerLose(reason) {
   if (state.hasLost || state.levelCompleted) return;
 
@@ -2649,6 +2712,9 @@ function triggerLose(reason) {
   state.loseReason = reason === "shadow" ? "shadow" : "vent";
   state.isRunning = false;
   state.mirror.isInteracting = false;
+  state.effects.flashColor = isShadowLossCheck(reason) ? "#c026d3" : "#ff5722";
+  state.effects.flashAlpha = 0.34;
+  addScreenShake(0.65);
   clearAllInputs();
 
   const isShadowLoss = state.loseReason === "shadow";
@@ -2814,6 +2880,9 @@ function startLevel(levelNumber) {
   state.vents = createLevelVents(state.level);
   state.embers = createEmbers(CONFIG.EMBER_COUNT);
   state.sparks = [];
+  state.effects.shakeTrauma = 0;
+  state.effects.flashAlpha = 0;
+  state.effects.fadeAlpha = 0.85;
 
   resetPlayerState();
   resetShadowState((LEVELS[state.level] || LEVELS[1]).shadowEnabled);
@@ -3548,6 +3617,7 @@ function gameLoop(timestamp) {
   if (state.isRunning) {
     update(dt);
   }
+  updateEffects(dt);
 
   render();
   requestAnimationFrame(gameLoop);
